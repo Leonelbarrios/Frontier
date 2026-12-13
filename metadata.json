@@ -1,0 +1,6 @@
+{
+  "name": "Frontline",
+  "description": "FRONTLINE: IRON ECHOES — Tactical 3D WW2 FPS for 32-bit and 64-bit Android devices with OpenGL ES, 10 distinct maps, 4 combat classes, vehicles, aircraft, squad AI, fortifications, destruction, and campaign.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
