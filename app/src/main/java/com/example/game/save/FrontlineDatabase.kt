@@ -142,6 +142,9 @@ interface FrontlineDao {
     @Query("SELECT * FROM vehicle_customizations")
     fun observeVehicleCustomizations(): Flow<List<VehicleCustomizationEntity>>
 
+    @Query("SELECT * FROM vehicle_customizations WHERE vehicleId = :vehicleId")
+    suspend fun getVehicleCustomization(vehicleId: String): VehicleCustomizationEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVehicleCustomization(entity: VehicleCustomizationEntity)
 

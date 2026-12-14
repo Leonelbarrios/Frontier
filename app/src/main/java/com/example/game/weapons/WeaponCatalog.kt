@@ -211,4 +211,114 @@ object WeaponCatalog {
 
     fun secondaryOptions(): List<WeaponSpec> =
         allWeapons.filter { it.category == WeaponCategory.PISTOL }
+
+    fun validateSpecializations(specIds: Set<String>): Set<String> {
+        if (specIds.isEmpty()) return emptySet()
+        val chosenByTier = mutableMapOf<Int, String>()
+        for (node in specializations) {
+            if (node.id in specIds && !chosenByTier.containsKey(node.tier)) {
+                chosenByTier[node.tier] = node.id
+            }
+        }
+        return chosenByTier.values.toSet()
+    }
+
+    fun toggleSpecialization(currentIds: Set<String>, nodeId: String): Set<String> {
+        val target = specializations.firstOrNull { it.id == nodeId } ?: return validateSpecializations(currentIds)
+        val validated = validateSpecializations(currentIds).toMutableSet()
+        if (nodeId in validated) {
+            validated.remove(nodeId)
+            return validated
+        }
+        // Replace any existing node in the same tier (1 branch per tier)
+        specializations.filter { it.tier == target.tier }.forEach { validated.remove(it.id) }
+        validated.add(nodeId)
+        return validated
+    }
+
+    fun computeEffectiveStats(base: WeaponSpec, specIds: Set<String>): EffectiveWeaponStats {
+        val valid = validateSpecializations(specIds)
+        if (valid.isEmpty()) {
+            return EffectiveWeaponStats(
+                base = base,
+                damage = base.damage,
+                rpm = base.rpm,
+                magSize = base.magSize,
+                reloadSec = base.reloadSec,
+                tacticalReloadSec = base.tacticalReloadSec,
+                verticalRecoil = base.verticalRecoil,
+                horizontalRecoil = base.horizontalRecoil,
+                hipSpreadDeg = base.hipSpreadDeg,
+                adsSpreadDeg = base.adsSpreadDeg,
+                adsTimeSec = base.adsTimeSec,
+                moveSpeedMult = 1f
+            )
+        }
+        var recoilMult = 1f
+        var spreadHipMult = 1f
+        var spreadAdsMult = 1f
+        var reloadTimeMult = 1f
+        var magBonus = 0
+        var adsTimeMult = 1f
+        var moveSpeedMult = 1f
+        var rpmMult = 1f
+
+        for (node in specializations) {
+            if (node.id !in valid) continue
+            recoilMult *= node.recoilMult
+            spreadHipMult *= node.spreadHipMult
+            spreadAdsMult *= node.spreadAdsMult
+            reloadTimeMult *= node.reloadTimeMult
+            magBonus += node.magBonus
+            adsTimeMult *= node.adsTimeMult
+            moveSpeedMult *= node.moveSpeedMult
+            rpmMult *= node.rpmMult
+        }
+
+        val adjustedMag = if (base.category == WeaponCategory.MELEE || base.category == WeaponCategory.EXPLOSIVE) {
+            base.magSize
+        } else {
+            val scaledDelta = if (base.magSize >= 10) {
+                magBonus
+            } else {
+                val raw = kotlin.math.round(magBonus * (base.magSize / 15f)).toInt()
+                when {
+                    magBonus > 0 -> raw.coerceAtLeast(1)
+                    magBonus < 0 -> raw.coerceAtMost(-1)
+                    else -> 0
+                }
+            }
+            (base.magSize + scaledDelta).coerceAtLeast(if (base.magSize <= 2) base.magSize else 2)
+        }
+
+        return EffectiveWeaponStats(
+            base = base,
+            damage = base.damage,
+            rpm = kotlin.math.round(base.rpm * rpmMult).toInt().coerceIn(25, 1400),
+            magSize = adjustedMag,
+            reloadSec = (base.reloadSec * reloadTimeMult).coerceIn(0.4f, 6.0f),
+            tacticalReloadSec = (base.tacticalReloadSec * reloadTimeMult).coerceIn(0.35f, 5.5f),
+            verticalRecoil = (base.verticalRecoil * recoilMult).coerceAtLeast(0.1f),
+            horizontalRecoil = (base.horizontalRecoil * recoilMult).coerceAtLeast(0.05f),
+            hipSpreadDeg = (base.hipSpreadDeg * spreadHipMult).coerceAtLeast(0.2f),
+            adsSpreadDeg = (base.adsSpreadDeg * spreadAdsMult).coerceAtLeast(0.02f),
+            adsTimeSec = (base.adsTimeSec * adsTimeMult).coerceIn(0.06f, 0.8f),
+            moveSpeedMult = moveSpeedMult.coerceIn(0.70f, 1.25f)
+        )
+    }
 }
+
+data class EffectiveWeaponStats(
+    val base: WeaponSpec,
+    val damage: Float,
+    val rpm: Int,
+    val magSize: Int,
+    val reloadSec: Float,
+    val tacticalReloadSec: Float,
+    val verticalRecoil: Float,
+    val horizontalRecoil: Float,
+    val hipSpreadDeg: Float,
+    val adsSpreadDeg: Float,
+    val adsTimeSec: Float,
+    val moveSpeedMult: Float
+)

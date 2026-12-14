@@ -334,3 +334,45 @@ enum class GraphicsProfile(
     fun title(lang: AppLanguage) = if (lang == AppLanguage.ES) nameEs else nameEn
     fun desc(lang: AppLanguage) = if (lang == AppLanguage.ES) descEs else descEn
 }
+
+data class ServiceMedalDef(
+    val id: String,
+    val nameEs: String,
+    val nameEn: String,
+    val descEs: String,
+    val descEn: String
+) {
+    fun title(lang: AppLanguage) = if (lang == AppLanguage.ES) nameEs else nameEn
+    fun desc(lang: AppLanguage) = if (lang == AppLanguage.ES) descEs else descEn
+}
+
+object ProgressionCatalog {
+    private val ranksEs = listOf(
+        "Recluta", "Soldado", "Soldado de 1.ª", "Cabo", "Cabo Mayor",
+        "Sargento", "Sargento Primero", "Brigada", "Subteniente", "Teniente",
+        "Capitán", "Comandante", "Teniente Coronel", "Coronel", "General de Brigada"
+    )
+    private val ranksEn = listOf(
+        "Recruit", "Private", "Private First Class", "Corporal", "Master Corporal",
+        "Sergeant", "Staff Sergeant", "Warrant Officer", "Second Lieutenant", "Lieutenant",
+        "Captain", "Major", "Lieutenant Colonel", "Colonel", "Brigadier General"
+    )
+
+    fun rankTitle(rank: Int, lang: AppLanguage): String {
+        val idx = (rank - 1).coerceIn(0, ranksEs.lastIndex)
+        return if (lang == AppLanguage.ES) ranksEs[idx] else ranksEn[idx]
+    }
+
+    val medals = listOf(
+        ServiceMedalDef("medal_marksman", "Cruz de Tirador", "Marksman Cross", "Alcanza 10+ bajas en una batalla", "Score 10+ kills in a single match"),
+        ServiceMedalDef("medal_lifesaver", "Medalla Ángel de Campaña", "Field Lifesaver Medal", "Reanima 3+ aliados en una partida", "Revive 3+ downed teammates in one match"),
+        ServiceMedalDef("medal_vanguard", "Estrella de Vanguardia", "Vanguard Star", "Captura 2+ sectores enemigos", "Capture 2+ enemy objectives in one match"),
+        ServiceMedalDef("medal_tank_hunter", "Insignia Cazacarros", "Tank Buster Badge", "Destruye blindados enemigos en combate", "Destroy enemy armored vehicles in battle"),
+        ServiceMedalDef("medal_iron_cross_service", "Orden del Frente de Hierro", "Iron Front Order", "Obtén la victoria táctica en batalla", "Achieve tactical victory in battle"),
+        ServiceMedalDef("medal_campaign_hero", "Distinción Historias de Hierro", "War Stories Ribbon", "Completa una misión de campaña", "Complete a War Stories campaign mission"),
+        ServiceMedalDef("medal_veteran_campaign", "Veterano de Campaña", "Campaign Veteran", "Gana 10 batallas completas", "Win 10 full battles across theaters")
+    )
+
+    fun medalById(id: String): ServiceMedalDef? = medals.firstOrNull { it.id == id }
+}
+

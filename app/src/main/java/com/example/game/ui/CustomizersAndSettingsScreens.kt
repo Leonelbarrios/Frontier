@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,6 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -38,6 +43,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -56,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -68,6 +75,7 @@ import com.example.game.core.Faction
 import com.example.game.core.GraphicsProfile
 import com.example.game.core.HardwareCapabilities
 import com.example.game.core.L10n
+import com.example.game.core.ProgressionCatalog
 import com.example.game.render.RenderDiagnostics
 import com.example.game.render.ViewerPreviewConfig
 import com.example.game.save.GameSettings
@@ -142,6 +150,7 @@ fun CompanyScreen(
     onUpdateViewer: ((ViewerPreviewConfig) -> ViewerPreviewConfig) -> Unit,
     onSelectActive: (Int) -> Unit,
     onSaveSoldier: (SoldierRecordEntity) -> Unit,
+    onDeleteSoldier: (Int) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -154,6 +163,7 @@ fun CompanyScreen(
         onUpdateViewer {
             it.copy(
                 faction = faction,
+                combatClass = cls,
                 uniformStyle = selected.uniformStyle,
                 helmetStyle = selected.helmetStyle,
                 facePaint = selected.facePaintIndex,
@@ -163,16 +173,14 @@ fun CompanyScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
-        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                ScreenTopBar(L10n.t(lang, "COMPAÑÍA · PERSONALIZACIÓN 3D", "COMPANY · 3D SOLDIER"), onBack)
-                Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxSize())
-            }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
+        val isWide = maxWidth >= 560.dp
 
+        @Composable
+        fun InspectorCard(cardModifier: Modifier) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = IronSurface.copy(alpha = 0.90f)),
-                modifier = Modifier.width(360.dp).fillMaxHeight().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
+                modifier = cardModifier.border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
             ) {
                 Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -190,6 +198,14 @@ fun CompanyScreen(
                                 }
                             }
                         }
+                        if (soldiers.size > 1) {
+                            IconButton(
+                                onClick = { onDeleteSoldier(selected.id) },
+                                modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFFD85148).copy(alpha = 0.85f)).testTag("delete_soldier_button")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = L10n.t(lang, "Eliminar recluta", "Delete recruit"), tint = TextPrimary)
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 onSaveSoldier(
@@ -203,9 +219,9 @@ fun CompanyScreen(
                                     )
                                 )
                             },
-                            modifier = Modifier.size(40.dp).clip(CircleShape).background(SquadEmerald)
+                            modifier = Modifier.size(48.dp).clip(CircleShape).background(SquadEmerald).testTag("add_soldier_button")
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "New Soldier", tint = IronBackground)
+                            Icon(Icons.Default.Add, contentDescription = L10n.t(lang, "Nuevo recluta", "New recruit"), tint = IronBackground)
                         }
                     }
 
@@ -220,7 +236,7 @@ fun CompanyScreen(
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(if (sel) AlliedCyan else IronSurfaceVariant)
                                     .clickable { onSaveSoldier(selected.copy(factionId = f.id)) }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(f.title(lang).take(8), style = MaterialTheme.typography.labelSmall, color = if (sel) IronBackground else TextPrimary)
@@ -239,7 +255,7 @@ fun CompanyScreen(
                                         val firstRole = CombatRole.entries.first { it.parentClass == c }
                                         onSaveSoldier(selected.copy(combatClassId = c.id, combatRoleId = firstRole.id, primaryWeaponId = c.defaultPrimaryId))
                                     }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(c.title(lang), style = MaterialTheme.typography.labelSmall, color = if (sel) IronBackground else TextPrimary)
@@ -297,6 +313,40 @@ fun CompanyScreen(
                 }
             }
         }
+
+        if (isWide) {
+            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    ScreenTopBar(L10n.t(lang, "COMPAÑÍA · PERSONALIZACIÓN 3D", "COMPANY · 3D SOLDIER"), onBack)
+                    Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxSize())
+                }
+                InspectorCard(Modifier.width(360.dp).fillMaxHeight())
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScreenTopBar(L10n.t(lang, "COMPAÑÍA · 3D", "COMPANY · 3D"), onBack)
+                Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxWidth().weight(0.36f))
+                InspectorCard(Modifier.fillMaxWidth().weight(0.64f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatProgressRow(label: String, valueText: String, fraction: Float, barColor: Color = BrassAmber) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.width(66.dp))
+        LinearProgressIndicator(
+            progress = { fraction.coerceIn(0.05f, 1f) },
+            modifier = Modifier.weight(1f).height(5.dp),
+            color = barColor,
+            trackColor = IronSurfaceVariant
+        )
+        Text(valueText, style = MaterialTheme.typography.labelSmall, color = TextPrimary, modifier = Modifier.width(46.dp))
     }
 }
 
@@ -322,7 +372,10 @@ fun ArmoryScreen(
     var selectedWeaponId by remember(initialWeaponId) { mutableStateOf(initialWeaponId) }
     val spec = WeaponCatalog.byId(selectedWeaponId)
     val unlockedSet = profile?.unlockedWeapons() ?: emptySet()
+    val warBonds = profile?.warBonds ?: 0
     val isUnlocked = spec.id in unlockedSet || spec.unlockCost == 0
+    val canAfford = warBonds >= spec.unlockCost
+    val isEquipped = activeSoldier != null && (activeSoldier.primaryWeaponId == spec.id || activeSoldier.secondaryWeaponId == spec.id)
     val cust = customizations.firstOrNull { it.weaponId == spec.id } ?: WeaponCustomizationEntity(spec.id)
     val finish = WeaponFinish.entries.firstOrNull { it.id == cust.finishId } ?: WeaponFinish.FACTORY_BLUED
     val optic = OpticType.entries.firstOrNull { it.id == cust.opticId } ?: OpticType.IRON_SIGHTS
@@ -331,21 +384,14 @@ fun ArmoryScreen(
         onUpdateViewer { it.copy(weaponId = spec.id, weaponFinish = finish, weaponOptic = optic) }
     }
 
-    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
-        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        ScreenTopBar(L10n.t(lang, "ARMERÍA 3D", "3D ARMORY"), onBack)
-                    }
-                    Text("${profile?.warBonds ?: 0} WB", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
-                }
-                Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxSize())
-            }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
+        val isWide = maxWidth >= 560.dp
 
+        @Composable
+        fun ArmoryInspector(cardModifier: Modifier) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = IronSurface.copy(alpha = 0.91f)),
-                modifier = Modifier.width(365.dp).fillMaxHeight().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
+                modifier = cardModifier.border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
             ) {
                 Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -378,33 +424,64 @@ fun ArmoryScreen(
                                     .clickable { selectedWeaponId = w.id }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text(if (owned) w.name else "${w.name} (${w.unlockCost} WB)", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                Text(if (owned) w.name else "${w.name} (${w.unlockCost} WB)", style = MaterialTheme.typography.labelMedium, color = if (owned) TextPrimary else BrassAmber)
                             }
                         }
                     }
 
                     // Stats & Equip / Unlock
+                    val activeSpecs = remember(cust.activeSpecsCsv) { WeaponCatalog.validateSpecializations(cust.activeSpecs()) }
+                    val effStats = remember(spec, activeSpecs) { WeaponCatalog.computeEffectiveStats(spec, activeSpecs) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${spec.name} · Nv ${cust.weaponLevel}", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
-                            Text("DMG ${spec.damage.toInt()} · ${spec.rpm} RPM · MAG ${spec.magSize} · ${spec.effectiveRangeM.toInt()}m", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                "MAG ${effStats.magSize} · ${effStats.rpm} RPM · ADS ${(effStats.adsTimeSec * 1000).toInt()}ms",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (activeSpecs.isNotEmpty()) SquadEmerald else TextSecondary
+                            )
                         }
                         if (!isUnlocked) {
                             Button(
                                 onClick = { onUnlockWeapon(spec.id, spec.unlockCost) },
-                                colors = ButtonDefaults.buttonColors(containerColor = BrassAmber, contentColor = IronBackground)
-                            ) { Text("${L10n.t(lang, "DESBLOQUEAR", "UNLOCK")} (${spec.unlockCost})") }
+                                enabled = canAfford,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrassAmber,
+                                    contentColor = IronBackground,
+                                    disabledContainerColor = IronSurfaceVariant,
+                                    disabledContentColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag("unlock_weapon_button")
+                            ) {
+                                Text(
+                                    if (canAfford) "${L10n.t(lang, "DESBLOQUEAR", "UNLOCK")} (${spec.unlockCost} WB)"
+                                    else "${spec.unlockCost} WB"
+                                )
+                            }
                         } else if (activeSoldier != null) {
                             Button(
                                 onClick = {
-                                    val updated = if (spec.category == WeaponCategory.PISTOL) activeSoldier.copy(secondaryWeaponId = spec.id)
-                                    else activeSoldier.copy(primaryWeaponId = spec.id)
-                                    onEquipWeaponToSoldier(updated)
+                                    if (!isEquipped) {
+                                        val updated = if (spec.category == WeaponCategory.PISTOL) activeSoldier.copy(secondaryWeaponId = spec.id)
+                                        else activeSoldier.copy(primaryWeaponId = spec.id)
+                                        onEquipWeaponToSoldier(updated)
+                                    }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = SquadEmerald, contentColor = IronBackground)
-                            ) { Text(L10n.t(lang, "EQUIPAR", "EQUIP")) }
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isEquipped) AlliedCyan else SquadEmerald,
+                                    contentColor = IronBackground
+                                ),
+                                modifier = Modifier.testTag("equip_weapon_button")
+                            ) {
+                                Text(if (isEquipped) L10n.t(lang, "EQUIPADA", "EQUIPPED") else L10n.t(lang, "EQUIPAR", "EQUIP"))
+                            }
                         }
                     }
+
+                    StatProgressRow(L10n.t(lang, "DAÑO", "DAMAGE"), "${effStats.damage.toInt()}", effStats.damage / 110f, BrassAmber)
+                    StatProgressRow(L10n.t(lang, "CADENCIA", "FIRE RATE"), "${effStats.rpm}", effStats.rpm / 1200f, AlliedCyan)
+                    StatProgressRow(L10n.t(lang, "CONTROL", "CONTROL"), "${(100f - effStats.verticalRecoil * 22f).toInt().coerceIn(10, 99)}", 1f - (effStats.verticalRecoil / 4.5f), SquadEmerald)
+                    StatProgressRow(L10n.t(lang, "MOVILIDAD", "MOBILITY"), "${(100f - effStats.adsTimeSec * 160f).toInt().coerceIn(15, 99)}", 1f - (effStats.adsTimeSec / 0.55f), BrassAmber)
 
                     // Optics & Finish
                     Text(L10n.t(lang, "MIRAS Y ACABADOS", "OPTICS & FINISHES"), style = MaterialTheme.typography.labelSmall, color = BrassAmber)
@@ -443,7 +520,6 @@ fun ArmoryScreen(
                             modifier = Modifier.clickable { onSaveWeaponCust(cust.copy(activeSpecsCsv = "")) }
                         )
                     }
-                    val activeSpecs = cust.activeSpecs()
                     WeaponCatalog.specializations.forEach { node ->
                         val active = node.id in activeSpecs
                         Row(
@@ -453,18 +529,41 @@ fun ArmoryScreen(
                                 .background(if (active) SquadEmerald.copy(alpha = 0.2f) else IronSurfaceVariant)
                                 .border(1.dp, if (active) SquadEmerald else BorderSteel, RoundedCornerShape(4.dp))
                                 .clickable {
-                                    val next = activeSpecs.toMutableSet()
-                                    if (!next.add(node.id)) next.remove(node.id)
+                                    val next = WeaponCatalog.toggleSpecialization(activeSpecs, node.id)
                                     onSaveWeaponCust(cust.copy(activeSpecsCsv = next.joinToString(",")))
                                 }
                                 .padding(8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(L10n.t(lang, node.nameEs, node.nameEn), style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                            Text("T${node.tier} · ${L10n.t(lang, node.nameEs, node.nameEn)}", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                             Text("+${L10n.t(lang, node.prosEs, node.prosEn)} / ${L10n.t(lang, node.consEs, node.consEn)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                         }
                     }
                 }
+            }
+        }
+
+        if (isWide) {
+            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            ScreenTopBar(L10n.t(lang, "ARMERÍA 3D", "3D ARMORY"), onBack)
+                        }
+                        Text("$warBonds WB", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
+                    }
+                    Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxSize())
+                }
+                ArmoryInspector(Modifier.width(365.dp).fillMaxHeight())
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { ScreenTopBar(L10n.t(lang, "ARMERÍA 3D", "3D ARMORY"), onBack) }
+                    Text("$warBonds WB", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
+                }
+                Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxWidth().weight(0.35f))
+                ArmoryInspector(Modifier.fillMaxWidth().weight(0.65f))
             }
         }
     }
@@ -486,27 +585,36 @@ fun VehicleHangarScreen(
     val spec = VehicleCatalog.byId(selectedVehicleId)
     val cust = customizations.firstOrNull { it.vehicleId == spec.id } ?: VehicleCustomizationEntity(spec.id)
     val paint = VehiclePaint.entries.firstOrNull { it.id == cust.paintId } ?: VehiclePaint.FACTORY_OLIVE
-    val unlocked = (profile?.unlockedVehicles() ?: emptySet()).contains(spec.id) || spec.unlockCost == 0
+    val unlockedSet = profile?.unlockedVehicles() ?: emptySet()
+    val warBonds = profile?.warBonds ?: 0
+    val unlocked = unlockedSet.contains(spec.id) || spec.unlockCost == 0
+    val canAfford = warBonds >= spec.unlockCost
 
-    LaunchedEffect(spec.id, paint) {
-        onUpdateViewer { it.copy(vehicleId = spec.id, vehiclePaint = paint) }
+    LaunchedEffect(spec.id, paint, cust.wearLevel, cust.exteriorKitIndex) {
+        onUpdateViewer {
+            it.copy(
+                vehicleId = spec.id,
+                vehiclePaint = paint,
+                vehicleWear = cust.wearLevel,
+                vehicleExteriorKit = cust.exteriorKitIndex
+            )
+        }
     }
 
-    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
-        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                ScreenTopBar(L10n.t(lang, "HANGAR DE VEHÍCULOS 3D", "3D VEHICLE HANGAR"), onBack)
-                Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxSize())
-            }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
+        val isWide = maxWidth >= 560.dp
 
+        @Composable
+        fun HangarInspector(cardModifier: Modifier) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = IronSurface.copy(alpha = 0.91f)),
-                modifier = Modifier.width(360.dp).fillMaxHeight().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
+                modifier = cardModifier.border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
             ) {
                 Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(VehicleCatalog.allVehicles) { v ->
                             val sel = v.id == spec.id
+                            val owned = v.id in unlockedSet || v.unlockCost == 0
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
@@ -514,23 +622,45 @@ fun VehicleHangarScreen(
                                     .clickable { selectedVehicleId = v.id }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text(v.name, style = MaterialTheme.typography.labelSmall, color = if (sel) IronBackground else TextPrimary)
+                                Text(
+                                    if (owned) v.name else "${v.name} (${v.unlockCost} WB)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) IronBackground else if (owned) TextPrimary else BrassAmber
+                                )
                             }
                         }
                     }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("${spec.name} · ${spec.category.label(lang)}", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
-                            Text("HP ${spec.maxHp.toInt()} · ${L10n.t(lang, "Plazas", "Seats")}: ${spec.seats} · ${L10n.t(lang, "Vel", "Speed")}: ${spec.maxSpeed.toInt()} m/s", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Column(Modifier.weight(1f)) {
+                            Text("${spec.name} · Nv ${cust.vehicleLevel}", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
+                            Text("${spec.category.label(lang)} · ${L10n.t(lang, "Plazas", "Seats")}: ${spec.seats}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                         }
                         if (!unlocked) {
                             Button(
                                 onClick = { onUnlockVehicle(spec.id, spec.unlockCost) },
-                                colors = ButtonDefaults.buttonColors(containerColor = BrassAmber, contentColor = IronBackground)
-                            ) { Text("${L10n.t(lang, "DESBLOQUEAR", "UNLOCK")} (${spec.unlockCost})") }
+                                enabled = canAfford,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrassAmber,
+                                    contentColor = IronBackground,
+                                    disabledContainerColor = IronSurfaceVariant,
+                                    disabledContentColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag("unlock_vehicle_button")
+                            ) {
+                                Text(
+                                    if (canAfford) "${L10n.t(lang, "DESBLOQUEAR", "UNLOCK")} (${spec.unlockCost} WB)"
+                                    else "${spec.unlockCost} WB"
+                                )
+                            }
+                        } else {
+                            Text(L10n.t(lang, "EN SERVICIO", "IN SERVICE"), style = MaterialTheme.typography.labelMedium, color = SquadEmerald)
                         }
                     }
+
+                    StatProgressRow(L10n.t(lang, "BLINDAJE", "ARMOR"), "${spec.maxHp.toInt()} HP", spec.maxHp / 1200f, SquadEmerald)
+                    StatProgressRow(L10n.t(lang, "VELOCIDAD", "SPEED"), "${spec.maxSpeed.toInt()} m/s", spec.maxSpeed / 60f, AlliedCyan)
+                    StatProgressRow(L10n.t(lang, "POTENCIA", "FIREPOWER"), "${spec.mainDamage.toInt()}", spec.mainDamage / 240f, BrassAmber)
 
                     Text(L10n.t(lang, "CAMUFLAJES HISTÓRICOS", "HISTORICAL PAINTS"), style = MaterialTheme.typography.labelSmall, color = BrassAmber)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -554,7 +684,52 @@ fun VehicleHangarScreen(
                         onValueChange = { onSaveVehicleCust(cust.copy(wearLevel = it)) },
                         colors = SliderDefaults.colors(thumbColor = BrassAmber, activeTrackColor = BrassAmber)
                     )
+
+                    Text(L10n.t(lang, "KIT EXTERIOR", "EXTERIOR KIT"), style = MaterialTheme.typography.labelSmall, color = BrassAmber)
+                    val kitLabels = listOf(
+                        L10n.t(lang, "Kit #1 Estándar", "Kit #1 Standard"),
+                        L10n.t(lang, "Kit #2 Faldones", "Kit #2 Armor Skirts"),
+                        L10n.t(lang, "Kit #3 Suministros", "Kit #3 Field Pack")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        kitLabels.forEachIndexed { idx, label ->
+                            val sel = cust.exteriorKitIndex == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (sel) BrassAmber else IronSurfaceVariant)
+                                    .clickable { onSaveVehicleCust(cust.copy(exteriorKitIndex = idx)) }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = if (sel) IronBackground else TextPrimary)
+                            }
+                        }
+                    }
                 }
+            }
+        }
+
+        if (isWide) {
+            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { ScreenTopBar(L10n.t(lang, "HANGAR DE VEHÍCULOS 3D", "3D VEHICLE HANGAR"), onBack) }
+                        Text("$warBonds WB", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
+                    }
+                    Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxSize())
+                }
+                HangarInspector(Modifier.width(360.dp).fillMaxHeight())
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { ScreenTopBar(L10n.t(lang, "HANGAR DE VEHÍCULOS 3D", "3D VEHICLE HANGAR"), onBack) }
+                    Text("$warBonds WB", style = MaterialTheme.typography.titleMedium, color = BrassAmber)
+                }
+                Orbit3DControlsOverlay(viewer, onUpdateViewer, Modifier.fillMaxWidth().weight(0.35f))
+                HangarInspector(Modifier.fillMaxWidth().weight(0.65f))
             }
         }
     }
@@ -580,24 +755,65 @@ fun ProgressionScreen(
         ScreenTopBar(L10n.t(lang, "PROGRESIÓN, MEDALLAS E HISTORIAL", "PROGRESSION & SERVICE RECORD"), onBack)
 
         profile?.let { p ->
-            Card(colors = CardDefaults.cardColors(containerColor = IronSurface)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${p.callsign} · ${L10n.t(lang, "Rango", "Rank")} ${p.rank} (${p.totalXp} XP)", style = MaterialTheme.typography.titleLarge, color = BrassAmber)
-                    Text("${L10n.t(lang, "Bonos de Guerra", "War Bonds")}: ${p.warBonds} WB", style = MaterialTheme.typography.titleMedium, color = SquadEmerald)
-                    Text("${L10n.t(lang, "Bajas", "Kills")}: ${p.kills} | ${L10n.t(lang, "Muertes", "Deaths")}: ${p.deaths} | ${L10n.t(lang, "Reanimaciones", "Revives")}: ${p.revives} | ${L10n.t(lang, "Capturas", "Captures")}: ${p.objectivesCaptured}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            val rankTitle = ProgressionCatalog.rankTitle(p.rank, lang)
+            val xpIntoRank = (p.totalXp % 500L)
+            val kd = if (p.deaths > 0) String.format("%.2f", p.kills.toFloat() / p.deaths.toFloat()) else "${p.kills}.00"
+            Card(colors = CardDefaults.cardColors(containerColor = IronSurface), modifier = Modifier.fillMaxWidth().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("${p.callsign} · R${p.rank} $rankTitle", style = MaterialTheme.typography.titleLarge, color = BrassAmber)
+                        Text("${p.warBonds} WB", style = MaterialTheme.typography.titleMedium, color = SquadEmerald)
+                    }
+                    LinearProgressIndicator(
+                        progress = { xpIntoRank / 500f },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = BrassAmber,
+                        trackColor = IronSurfaceVariant
+                    )
+                    Text("${p.totalXp} XP · ${xpIntoRank}/500 ${L10n.t(lang, "para siguiente rango", "to next rank")}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text(
+                        "${L10n.t(lang, "Bajas", "Kills")}: ${p.kills} | ${L10n.t(lang, "Muertes", "Deaths")}: ${p.deaths} (K/D $kd) | ${L10n.t(lang, "Vehículos", "Armor")}: ${p.vehiclesDestroyed}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        "${L10n.t(lang, "Reanimaciones", "Revives")}: ${p.revives} | ${L10n.t(lang, "Capturas", "Captures")}: ${p.objectivesCaptured} | ${L10n.t(lang, "Victorias", "Wins")}: ${p.matchesWon}/${p.matchesPlayed}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
                     Text("Asalto XP: ${p.assaultXp} · Médico XP: ${p.medicXp} · Apoyo XP: ${p.supportXp} · Recon XP: ${p.reconXp}", style = MaterialTheme.typography.labelSmall, color = AlliedCyan)
                 }
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = IronSurface)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(L10n.t(lang, "MEDALLAS DE COMBATE", "SERVICE MEDALS"), style = MaterialTheme.typography.labelLarge, color = BrassAmber)
-                    val medals = p.earnedMedals()
-                    if (medals.isEmpty()) {
-                        Text(L10n.t(lang, "Completa partidas para ganar medallas de servicio.", "Complete battles to earn service medals."), color = TextSecondary)
-                    } else {
-                        medals.forEach { m ->
-                            Text("★ $m", style = MaterialTheme.typography.bodyMedium, color = SquadEmerald)
+            Card(colors = CardDefaults.cardColors(containerColor = IronSurface), modifier = Modifier.fillMaxWidth().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val earned = p.earnedMedals()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(L10n.t(lang, "MEDALLAS DE COMBATE", "SERVICE MEDALS"), style = MaterialTheme.typography.labelLarge, color = BrassAmber)
+                        Text("${earned.size}/${ProgressionCatalog.medals.size}", style = MaterialTheme.typography.labelLarge, color = SquadEmerald)
+                    }
+                    ProgressionCatalog.medals.forEach { medal ->
+                        val isEarned = medal.id in earned
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isEarned) SquadEmerald.copy(alpha = 0.14f) else IronSurfaceVariant)
+                                .border(1.dp, if (isEarned) SquadEmerald else BorderSteel, RoundedCornerShape(6.dp))
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isEarned) Icons.Default.CheckCircle else Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = if (isEarned) SquadEmerald else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(medal.title(lang), style = MaterialTheme.typography.titleSmall, color = if (isEarned) SquadEmerald else TextPrimary)
+                                Text(medal.desc(lang), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
                         }
                     }
                 }
@@ -650,7 +866,8 @@ fun SettingsScreen(
         Card(colors = CardDefaults.cardColors(containerColor = IronSurface)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(L10n.t(lang, "GRÁFICOS Y RENDIMIENTO (32/64-BIT)", "GRAPHICS & PERFORMANCE"), style = MaterialTheme.typography.labelLarge, color = BrassAmber)
-                Text("${hardware.deviceModel} · ${diagnostics.fps} FPS · RAM ${diagnostics.usedRamMb}MB / ${hardware.totalRamMb}MB", style = MaterialTheme.typography.labelSmall, color = AlliedCyan)
+                val glLabel = if (hardware.supportsGlEs3) "GL ES 3.0" else "GL ES 2.0"
+                Text("${hardware.deviceModel} · $glLabel · ${diagnostics.fps} FPS · RAM ${diagnostics.usedRamMb}MB / ${hardware.totalRamMb}MB", style = MaterialTheme.typography.labelSmall, color = AlliedCyan)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GraphicsProfile.entries.forEach { gfx ->
                         val sel = gfx == settings.graphicsProfile
@@ -697,6 +914,40 @@ fun SettingsScreen(
                 Slider(value = settings.lookSensitivity, onValueChange = { v -> onUpdateSettings { it.copy(lookSensitivity = v) } }, valueRange = 0.3f..2.5f)
                 Text("${L10n.t(lang, "Sensibilidad Mira (ADS)", "ADS Sensitivity")}: ${"%.2f".format(settings.adsSensitivity)}")
                 Slider(value = settings.adsSensitivity, onValueChange = { v -> onUpdateSettings { it.copy(adsSensitivity = v) } }, valueRange = 0.25f..1.5f)
+                Text(L10n.t(lang, "Esquema de Dedos (HUD)", "Finger Layout Preset"), style = MaterialTheme.typography.labelMedium, color = AlliedCyan)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(2, 3, 4).forEach { fingers ->
+                        val sel = settings.fingerLayoutPreset == fingers
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (sel) BrassAmber else IronSurfaceVariant)
+                                .clickable { onUpdateSettings { it.copy(fingerLayoutPreset = fingers) } }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("$fingers ${L10n.t(lang, "Dedos", "Fingers")}", style = MaterialTheme.typography.labelSmall, color = if (sel) IronBackground else TextPrimary)
+                        }
+                    }
+                }
+                Text("${L10n.t(lang, "Espaciado Botones HUD", "HUD Button Spacing")}: ${(settings.hudButtonSpacing * 100).toInt()}%")
+                Slider(value = settings.hudButtonSpacing, onValueChange = { v -> onUpdateSettings { it.copy(hudButtonSpacing = v) } }, valueRange = 0.6f..1.6f)
+                val ctx = LocalContext.current
+                val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(L10n.t(lang, "Apuntado con Giroscopio", "Gyroscope Aiming"))
+                        if (!hasGyro) {
+                            Text(
+                                L10n.t(lang, "Sensor giroscopio no detectado en este dispositivo", "No gyroscope sensor detected on this device"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    Switch(checked = settings.gyroEnabled, onCheckedChange = { c -> onUpdateSettings { it.copy(gyroEnabled = c) } })
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(L10n.t(lang, "Joystick Flotante", "Floating Joystick"))
                     Switch(checked = settings.floatingJoystick, onCheckedChange = { c -> onUpdateSettings { it.copy(floatingJoystick = c) } })
@@ -741,6 +992,10 @@ fun SettingsScreen(
                             ) { Text(l.code.uppercase(), color = if (settings.language == l) IronBackground else TextPrimary) }
                         }
                     }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(L10n.t(lang, "Subtítulos y Alertas de Radio", "Subtitles & Radio Alerts"))
+                    Switch(checked = settings.subtitlesEnabled, onCheckedChange = { c -> onUpdateSettings { it.copy(subtitlesEnabled = c) } })
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(L10n.t(lang, "Vibración Táctil", "Haptic Vibration"))
@@ -837,6 +1092,10 @@ fun HudEditorScreen(
                     Text("${L10n.t(lang, "Opacidad", "Opacity")}: ${(settings.hudOpacity * 100).toInt()}%")
                     Slider(value = settings.hudOpacity, onValueChange = { v -> onUpdateSettings { it.copy(hudOpacity = v) } }, valueRange = 0.35f..1.0f)
                 }
+                Column(Modifier.weight(1f)) {
+                    Text("${L10n.t(lang, "Espaciado", "Spacing")}: ${(settings.hudButtonSpacing * 100).toInt()}%")
+                    Slider(value = settings.hudButtonSpacing, onValueChange = { v -> onUpdateSettings { it.copy(hudButtonSpacing = v) } }, valueRange = 0.6f..1.6f)
+                }
             }
         }
 
@@ -889,7 +1148,7 @@ fun HudEditorScreen(
             Button(
                 onClick = {
                     joyOffX = 0f; joyOffY = 0f; fireOffX = 0f; fireOffY = 0f
-                    onUpdateSettings { it.copy(hudOffsetsJson = "", hudScale = 1.0f, hudOpacity = 0.78f) }
+                    onUpdateSettings { it.copy(hudOffsetsJson = "", hudScale = 1.0f, hudOpacity = 0.78f, hudButtonSpacing = 1.0f) }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = IronSurfaceElevated, contentColor = TextPrimary)
             ) {

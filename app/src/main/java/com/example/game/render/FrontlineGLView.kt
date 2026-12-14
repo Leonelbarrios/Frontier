@@ -15,6 +15,7 @@ class FrontlineGLView(
     private var baseHeight = 0
     private var lastAppliedW = -1
     private var lastAppliedH = -1
+    private var pendingScale = 1.0f
 
     init {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -33,13 +34,17 @@ class FrontlineGLView(
             if (w >= h || baseWidth == 0) {
                 baseWidth = w
                 baseHeight = h
+                if (pendingScale < 0.99f) {
+                    applyDynamicScale(pendingScale)
+                }
             }
         }
     }
 
     fun applyDynamicScale(scale: Float) {
-        if (baseWidth <= 0 || baseHeight <= 0) return
         val s = scale.coerceIn(0.45f, 1.0f)
+        pendingScale = s
+        if (baseWidth <= 0 || baseHeight <= 0) return
         val tw = (baseWidth * s).toInt().coerceAtLeast(320)
         val th = (baseHeight * s).toInt().coerceAtLeast(240)
         if (tw == lastAppliedW && th == lastAppliedH) return

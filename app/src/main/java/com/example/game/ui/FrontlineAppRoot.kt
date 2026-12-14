@@ -122,6 +122,7 @@ fun FrontlineAppRoot(vm: FrontlineViewModel = viewModel()) {
                 onUpdateViewer = { vm.updateViewer(it) },
                 onSelectActive = { vm.setActiveSoldier(it) },
                 onSaveSoldier = { vm.saveSoldier(it) },
+                onDeleteSoldier = { vm.deleteSoldier(it) },
                 onBack = { vm.navigate(AppScreen.MAIN_MENU) }
             )
 
@@ -211,6 +212,7 @@ fun FrontlineAppRoot(vm: FrontlineViewModel = viewModel()) {
                                 vm.launchGrandOperation(op, summary.operationDayIndex + 1, carry)
                             }
                         },
+                        onPlayAgain = { vm.startMatch(summary.config) },
                         onReturnMenu = { vm.navigate(AppScreen.MAIN_MENU) }
                     )
                 }

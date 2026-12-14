@@ -325,7 +325,12 @@ class FrontlineRepository(private val context: Context) {
         if (victory) medals.add("medal_iron_cross_service")
 
         val missions = cur.completedMissions().toMutableSet()
-        if (victory && campaignMissionId != null) missions.add(campaignMissionId)
+        if (victory && campaignMissionId != null) {
+            missions.add(campaignMissionId)
+            medals.add("medal_campaign_hero")
+        }
+        val nextWins = cur.matchesWon + if (victory) 1 else 0
+        if (nextWins >= 10) medals.add("medal_veteran_campaign")
 
         dao.upsertProfile(
             cur.copy(
@@ -338,7 +343,7 @@ class FrontlineRepository(private val context: Context) {
                 objectivesCaptured = cur.objectivesCaptured + captures,
                 vehiclesDestroyed = cur.vehiclesDestroyed + vehiclesDestroyed,
                 matchesPlayed = cur.matchesPlayed + 1,
-                matchesWon = cur.matchesWon + if (victory) 1 else 0,
+                matchesWon = nextWins,
                 assaultXp = cur.assaultXp + if (combatClass == CombatClass.ASSAULT) earnedXp else 0L,
                 medicXp = cur.medicXp + if (combatClass == CombatClass.MEDIC) earnedXp else 0L,
                 supportXp = cur.supportXp + if (combatClass == CombatClass.SUPPORT) earnedXp else 0L,
@@ -352,9 +357,8 @@ class FrontlineRepository(private val context: Context) {
         dao.upsertWeaponCustomization(wCust.copy(weaponXp = wCust.weaponXp + earnedXp / 2))
 
         if (vehicleId != null) {
-            dao.upsertVehicleCustomization(
-                VehicleCustomizationEntity(vehicleId, vehicleXp = earnedXp / 2)
-            )
+            val vCust = dao.getVehicleCustomization(vehicleId) ?: VehicleCustomizationEntity(vehicleId)
+            dao.upsertVehicleCustomization(vCust.copy(vehicleXp = vCust.vehicleXp + earnedXp / 2))
         }
 
         dao.insertMatchHistory(

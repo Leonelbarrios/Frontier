@@ -37,6 +37,24 @@ enum class BoxRole {
     SANDBAG_COVER
 }
 
+enum class SurfaceMaterial(
+    val penetrationResistance: Float,
+    val damageRetention: Float,
+    val velocityRetention: Float
+) {
+    WOOD(penetrationResistance = 0.28f, damageRetention = 0.62f, velocityRetention = 0.78f),
+    SANDBAG(penetrationResistance = 0.56f, damageRetention = 0.45f, velocityRetention = 0.65f),
+    METAL_SHEET(penetrationResistance = 0.62f, damageRetention = 0.42f, velocityRetention = 0.62f),
+    BRICK_MASONRY(penetrationResistance = 0.74f, damageRetention = 0.36f, velocityRetention = 0.55f),
+    CONCRETE(penetrationResistance = 1.15f, damageRetention = 0.0f, velocityRetention = 0.0f)
+}
+
+data class SegmentHitInfo(
+    var hit: Boolean = false,
+    var material: SurfaceMaterial = SurfaceMaterial.CONCRETE,
+    var boxIndex: Int = -1
+)
+
 data class StaircaseSpec(
     val minX: Float,
     val maxX: Float,
@@ -236,25 +254,37 @@ object InteriorWorldSystem {
     }
 
     fun isInsideFootprint(st: StructureState, wx: Float, wz: Float, margin: Float = 0.2f): Boolean {
-        val local = worldToLocal(st, wx, st.position.y, wz)
-        return abs(local.x) <= st.size.x * 0.5f + margin && abs(local.z) <= st.size.z * 0.5f + margin
+        val dx = wx - st.position.x
+        val dz = wz - st.position.z
+        val rad = Math.toRadians(st.rotationDeg.toDouble()).toFloat()
+        val c = cos(rad)
+        val s = sin(rad)
+        val lx = dx * c - dz * s
+        val lz = dx * s + dz * c
+        return abs(lx) <= st.size.x * 0.5f + margin && abs(lz) <= st.size.z * 0.5f + margin
     }
 
     fun surfaceHeightAt(st: StructureState, wx: Float, wz: Float, currentWorldY: Float): Float? {
         if (st.damaged) return null
+        val dx = wx - st.position.x
+        val dz = wz - st.position.z
+        val rad = Math.toRadians(st.rotationDeg.toDouble()).toFloat()
+        val c = cos(rad)
+        val s = sin(rad)
+        val lx = dx * c - dz * s
+        val lz = dx * s + dz * c
+
         if (st.style == BuildingArchStyle.BRIDGE_SPAN) {
-            val local = worldToLocal(st, wx, currentWorldY, wz)
-            if (abs(local.x) <= st.size.x * 0.5f && abs(local.z) <= st.size.z * 0.5f) {
+            if (abs(lx) <= st.size.x * 0.5f && abs(lz) <= st.size.z * 0.5f) {
                 return st.position.y + st.size.y * 0.4f + 0.375f
             }
             return null
         }
 
         val layout = getLayout(st.style, st.size.x, st.size.y, st.size.z) ?: return null
-        val local = worldToLocal(st, wx, currentWorldY, wz)
         val hx = layout.sizeX * 0.5f
         val hz = layout.sizeZ * 0.5f
-        if (abs(local.x) > hx + 0.15f || abs(local.z) > hz + 0.15f) return null
+        if (abs(lx) > hx + 0.15f || abs(lz) > hz + 0.15f) return null
 
         val localY = currentWorldY - st.position.y
         val baseFloorWorldY = st.position.y + layout.floor1Y
@@ -265,10 +295,10 @@ object InteriorWorldSystem {
 
         val stair = layout.stair
         // On staircase ramp X-Z footprint
-        if (local.x in (stair.minX - 0.18f)..(stair.maxX + 0.18f) &&
-            local.z in (stair.endZ - 0.25f)..(stair.startZ + 0.35f)
+        if (lx in (stair.minX - 0.18f)..(stair.maxX + 0.18f) &&
+            lz in (stair.endZ - 0.25f)..(stair.startZ + 0.35f)
         ) {
-            val stairLocalY = stair.heightAtZ(local.z)
+            val stairLocalY = stair.heightAtZ(lz)
             // Prevent snapping onto high section of stairs from 1st floor underneath
             if (localY + 1.05f >= stairLocalY) {
                 return st.position.y + stairLocalY
@@ -277,8 +307,8 @@ object InteriorWorldSystem {
         }
 
         // On 2nd floor deck (outside stairwell hole) when already at upper level
-        val inHole = local.x in layout.stairHoleMinX..layout.stairHoleMaxX &&
-            local.z in layout.stairHoleMinZ..layout.stairHoleMaxZ
+        val inHole = lx in layout.stairHoleMinX..layout.stairHoleMaxX &&
+            lz in layout.stairHoleMinZ..layout.stairHoleMaxZ
         if (!inHole && localY >= layout.floor2Y - 0.92f) {
             return st.position.y + layout.floor2Y
         }
@@ -297,25 +327,34 @@ object InteriorWorldSystem {
         if (st.damaged) return false
         if (st.style == BuildingArchStyle.BRIDGE_SPAN || st.style == BuildingArchStyle.DESERT_HANGAR) return false
 
-        val local = worldToLocal(st, wx, worldFeetY, wz)
+        val dx = wx - st.position.x
+        val ly = worldFeetY - st.position.y
+        val dz = wz - st.position.z
+        val rad = Math.toRadians(st.rotationDeg.toDouble()).toFloat()
+        val c = cos(rad)
+        val s = sin(rad)
+        val lx = dx * c - dz * s
+        val lz = dx * s + dz * c
+
         val layout = getLayout(st.style, st.size.x, st.size.y, st.size.z)
         if (layout == null) {
             val hx = st.size.x * 0.5f + radius
             val hz = st.size.z * 0.5f + radius
-            return abs(local.x) < hx && abs(local.z) < hz && worldFeetY < st.position.y + st.size.y
+            return abs(lx) < hx && abs(lz) < hz && worldFeetY < st.position.y + st.size.y
         }
 
         // Quick bounding-box rejection
-        if (abs(local.x) > layout.sizeX * 0.5f + radius || abs(local.z) > layout.sizeZ * 0.5f + radius) return false
+        if (abs(lx) > layout.sizeX * 0.5f + radius || abs(lz) > layout.sizeZ * 0.5f + radius) return false
         if (worldFeetY >= st.position.y + layout.sizeY) return false
 
-        val minCheckY = local.y + 0.42f
-        val maxCheckY = local.y + bodyHeight
-        for (b in layout.wallBoxes) {
+        val minCheckY = ly + 0.42f
+        val maxCheckY = ly + bodyHeight
+        for (i in layout.wallBoxes.indices) {
+            val b = layout.wallBoxes[i]
             if (b.role == BoxRole.FLOOR_SLAB) continue
             if (maxCheckY <= b.minY || minCheckY >= b.maxY) continue
-            if (local.x + radius > b.minX && local.x - radius < b.maxX &&
-                local.z + radius > b.minZ && local.z - radius < b.maxZ
+            if (lx + radius > b.minX && lx - radius < b.maxX &&
+                lz + radius > b.minZ && lz - radius < b.maxZ
             ) {
                 return true
             }
@@ -325,32 +364,153 @@ object InteriorWorldSystem {
 
     fun hitsStructureGeometry(st: StructureState, wx: Float, wy: Float, wz: Float): Boolean {
         if (st.damaged) return false
-        val local = worldToLocal(st, wx, wy, wz)
+        val dx = wx - st.position.x
+        val ly = wy - st.position.y
+        val dz = wz - st.position.z
+        val rad = Math.toRadians(st.rotationDeg.toDouble()).toFloat()
+        val c = cos(rad)
+        val s = sin(rad)
+        val lx = dx * c - dz * s
+        val lz = dx * s + dz * c
+
         if (st.style == BuildingArchStyle.BRIDGE_SPAN) {
-            if (abs(local.x) < st.size.x * 0.5f && abs(local.z) < st.size.z * 0.5f) {
+            if (abs(lx) < st.size.x * 0.5f && abs(lz) < st.size.z * 0.5f) {
                 val deckTop = st.size.y * 0.4f + 0.375f
-                return local.y in (deckTop - 0.75f)..deckTop
+                return ly in (deckTop - 0.75f)..deckTop
             }
             return false
         }
 
         val layout = getLayout(st.style, st.size.x, st.size.y, st.size.z)
         if (layout == null) {
-            return abs(local.x) < st.size.x * 0.5f && abs(local.z) < st.size.z * 0.5f && local.y in 0f..st.size.y
+            return abs(lx) < st.size.x * 0.5f && abs(lz) < st.size.z * 0.5f && ly in 0f..st.size.y
         }
 
-        if (abs(local.x) > layout.sizeX * 0.5f + 0.1f || abs(local.z) > layout.sizeZ * 0.5f + 0.1f) return false
-        if (local.y < 0f || local.y > layout.sizeY + 1.8f) return false
+        if (abs(lx) > layout.sizeX * 0.5f + 0.1f || abs(lz) > layout.sizeZ * 0.5f + 0.1f) return false
+        if (ly < 0f || ly > layout.sizeY + 1.8f) return false
 
         // Pitched terracotta roof prism above wall top
-        if (local.y > layout.sizeY) {
-            return abs(local.x) < layout.sizeX * 0.46f && abs(local.z) < layout.sizeZ * 0.46f
+        if (ly > layout.sizeY) {
+            return abs(lx) < layout.sizeX * 0.46f && abs(lz) < layout.sizeZ * 0.46f
         }
 
-        for (b in layout.wallBoxes) {
-            if (local.x in b.minX..b.maxX && local.y in b.minY..b.maxY && local.z in b.minZ..b.maxZ) {
+        for (i in layout.wallBoxes.indices) {
+            val b = layout.wallBoxes[i]
+            if (lx in b.minX..b.maxX && ly in b.minY..b.maxY && lz in b.minZ..b.maxZ) {
                 return true
             }
+        }
+        return false
+    }
+
+    fun defaultMaterialForStyle(style: BuildingArchStyle): SurfaceMaterial = when (style) {
+        BuildingArchStyle.NORDIC_WOOD_CABIN,
+        BuildingArchStyle.SAWMILL_LODGE,
+        BuildingArchStyle.STILT_SWAMP_HUT,
+        BuildingArchStyle.RURAL_BARN -> SurfaceMaterial.WOOD
+        BuildingArchStyle.HARBOR_WAREHOUSE,
+        BuildingArchStyle.DESERT_HANGAR,
+        BuildingArchStyle.CRANE_TOWER,
+        BuildingArchStyle.MINE_PROCESSING_PLANT -> SurfaceMaterial.METAL_SHEET
+        BuildingArchStyle.EUROPEAN_TOWNHOUSE,
+        BuildingArchStyle.STONE_MONASTERY -> SurfaceMaterial.BRICK_MASONRY
+        BuildingArchStyle.CONCRETE_PILLBOX,
+        BuildingArchStyle.PACIFIC_BUNKER,
+        BuildingArchStyle.BRIDGE_SPAN -> SurfaceMaterial.CONCRETE
+    }
+
+    private fun materialForBox(style: BuildingArchStyle, role: BoxRole): SurfaceMaterial = when (role) {
+        BoxRole.WOOD_TRIM, BoxRole.INTERIOR_CRATE -> SurfaceMaterial.WOOD
+        BoxRole.SANDBAG_COVER -> SurfaceMaterial.SANDBAG
+        BoxRole.EXTERIOR_WALL, BoxRole.UPPER_WALL, BoxRole.FLOOR_SLAB -> defaultMaterialForStyle(style)
+    }
+
+    /**
+     * Evaluates ray-segment hit against structure geometry and fills [out] with the exact
+     * surface material and box index (for enterable structures) without heap allocations.
+     */
+    fun segmentHitDetail(
+        st: StructureState,
+        fromWorld: Vec3,
+        toWorld: Vec3,
+        skipBoxIndex: Int,
+        out: SegmentHitInfo
+    ): Boolean {
+        out.hit = false
+        out.boxIndex = -1
+        if (st.damaged) return false
+
+        val rad = Math.toRadians(st.rotationDeg.toDouble()).toFloat()
+        val c = cos(rad)
+        val s = sin(rad)
+        val adx = fromWorld.x - st.position.x
+        val adz = fromWorld.z - st.position.z
+        val ax = adx * c - adz * s
+        val ay = fromWorld.y - st.position.y
+        val az = adx * s + adz * c
+
+        val bdx = toWorld.x - st.position.x
+        val bdz = toWorld.z - st.position.z
+        val bx = bdx * c - bdz * s
+        val by = toWorld.y - st.position.y
+        val bz = bdx * s + bdz * c
+
+        if (st.style == BuildingArchStyle.BRIDGE_SPAN) {
+            val deckTop = st.size.y * 0.4f + 0.375f
+            if (segmentHitsBox(ax, ay, az, bx, by, bz, -st.size.x * 0.5f, st.size.x * 0.5f, deckTop - 0.75f, deckTop, -st.size.z * 0.5f, st.size.z * 0.5f)) {
+                out.hit = true
+                out.material = SurfaceMaterial.CONCRETE
+                out.boxIndex = -1
+                return true
+            }
+            return false
+        }
+
+        val layout = getLayout(st.style, st.size.x, st.size.y, st.size.z)
+        if (layout == null) {
+            if (segmentHitsBox(ax, ay, az, bx, by, bz, -st.size.x * 0.5f, st.size.x * 0.5f, 0f, st.size.y, -st.size.z * 0.5f, st.size.z * 0.5f)) {
+                out.hit = true
+                out.material = defaultMaterialForStyle(st.style)
+                out.boxIndex = -1
+                return true
+            }
+            return false
+        }
+
+        if (!segmentHitsBox(ax, ay, az, bx, by, bz, -layout.sizeX * 0.5f - 0.1f, layout.sizeX * 0.5f + 0.1f, 0f, layout.sizeY + 1.8f, -layout.sizeZ * 0.5f - 0.1f, layout.sizeZ * 0.5f + 0.1f)) {
+            return false
+        }
+
+        var bestT = Float.MAX_VALUE
+        var bestBoxIdx = -1
+        var bestMat = defaultMaterialForStyle(st.style)
+
+        // Roof prism (-2 sentinel index)
+        if (skipBoxIndex != -2) {
+            val roofT = segmentHitBoxT(ax, ay, az, bx, by, bz, -layout.sizeX * 0.46f, layout.sizeX * 0.46f, layout.sizeY, layout.sizeY + 1.8f, -layout.sizeZ * 0.46f, layout.sizeZ * 0.46f)
+            if (roofT in 0f..bestT) {
+                bestT = roofT
+                bestBoxIdx = -2
+                bestMat = SurfaceMaterial.WOOD
+            }
+        }
+
+        for (i in layout.wallBoxes.indices) {
+            if (i == skipBoxIndex) continue
+            val box = layout.wallBoxes[i]
+            val t = segmentHitBoxT(ax, ay, az, bx, by, bz, box.minX, box.maxX, box.minY, box.maxY, box.minZ, box.maxZ)
+            if (t >= 0f && t < bestT) {
+                bestT = t
+                bestBoxIdx = i
+                bestMat = materialForBox(st.style, box.role)
+            }
+        }
+
+        if (bestT <= 1f) {
+            out.hit = true
+            out.material = bestMat
+            out.boxIndex = bestBoxIdx
+            return true
         }
         return false
     }
@@ -361,67 +521,108 @@ object InteriorWorldSystem {
      */
     fun segmentHitsStructure(st: StructureState, fromWorld: Vec3, toWorld: Vec3): Boolean {
         if (st.damaged) return false
-        val a = worldToLocal(st, fromWorld.x, fromWorld.y, fromWorld.z)
-        val b = worldToLocal(st, toWorld.x, toWorld.y, toWorld.z)
+        val rad = Math.toRadians(st.rotationDeg.toDouble()).toFloat()
+        val c = cos(rad)
+        val s = sin(rad)
+        val adx = fromWorld.x - st.position.x
+        val adz = fromWorld.z - st.position.z
+        val ax = adx * c - adz * s
+        val ay = fromWorld.y - st.position.y
+        val az = adx * s + adz * c
+
+        val bdx = toWorld.x - st.position.x
+        val bdz = toWorld.z - st.position.z
+        val bx = bdx * c - bdz * s
+        val by = toWorld.y - st.position.y
+        val bz = bdx * s + bdz * c
 
         if (st.style == BuildingArchStyle.BRIDGE_SPAN) {
             val deckTop = st.size.y * 0.4f + 0.375f
-            return segmentHitsBox(a, b, -st.size.x * 0.5f, st.size.x * 0.5f, deckTop - 0.75f, deckTop, -st.size.z * 0.5f, st.size.z * 0.5f)
+            return segmentHitsBox(ax, ay, az, bx, by, bz, -st.size.x * 0.5f, st.size.x * 0.5f, deckTop - 0.75f, deckTop, -st.size.z * 0.5f, st.size.z * 0.5f)
         }
 
         val layout = getLayout(st.style, st.size.x, st.size.y, st.size.z)
         if (layout == null) {
-            return segmentHitsBox(a, b, -st.size.x * 0.5f, st.size.x * 0.5f, 0f, st.size.y, -st.size.z * 0.5f, st.size.z * 0.5f)
+            return segmentHitsBox(ax, ay, az, bx, by, bz, -st.size.x * 0.5f, st.size.x * 0.5f, 0f, st.size.y, -st.size.z * 0.5f, st.size.z * 0.5f)
         }
 
         // Fast broad-phase local AABB check
-        if (!segmentHitsBox(a, b, -layout.sizeX * 0.5f - 0.1f, layout.sizeX * 0.5f + 0.1f, 0f, layout.sizeY + 1.8f, -layout.sizeZ * 0.5f - 0.1f, layout.sizeZ * 0.5f + 0.1f)) {
+        if (!segmentHitsBox(ax, ay, az, bx, by, bz, -layout.sizeX * 0.5f - 0.1f, layout.sizeX * 0.5f + 0.1f, 0f, layout.sizeY + 1.8f, -layout.sizeZ * 0.5f - 0.1f, layout.sizeZ * 0.5f + 0.1f)) {
             return false
         }
 
         // Pitched terracotta roof prism above wall top
-        if (segmentHitsBox(a, b, -layout.sizeX * 0.46f, layout.sizeX * 0.46f, layout.sizeY, layout.sizeY + 1.8f, -layout.sizeZ * 0.46f, layout.sizeZ * 0.46f)) {
+        if (segmentHitsBox(ax, ay, az, bx, by, bz, -layout.sizeX * 0.46f, layout.sizeX * 0.46f, layout.sizeY, layout.sizeY + 1.8f, -layout.sizeZ * 0.46f, layout.sizeZ * 0.46f)) {
             return true
         }
 
-        for (box in layout.wallBoxes) {
-            if (segmentHitsBox(a, b, box.minX, box.maxX, box.minY, box.maxY, box.minZ, box.maxZ)) {
+        for (i in layout.wallBoxes.indices) {
+            val box = layout.wallBoxes[i]
+            if (segmentHitsBox(ax, ay, az, bx, by, bz, box.minX, box.maxX, box.minY, box.maxY, box.minZ, box.maxZ)) {
                 return true
             }
         }
         return false
     }
 
-    private fun segmentHitsBox(
-        a: Vec3, b: Vec3,
+    private fun segmentHitBoxT(
+        ax: Float, ay: Float, az: Float,
+        bx: Float, by: Float, bz: Float,
         minX: Float, maxX: Float,
         minY: Float, maxY: Float,
         minZ: Float, maxZ: Float
-    ): Boolean {
+    ): Float {
         var tMin = 0f
         var tMax = 1f
-        val dx = b.x - a.x
-        val dy = b.y - a.y
-        val dz = b.z - a.z
 
-        fun clipAxis(origin: Float, delta: Float, bMin: Float, bMax: Float): Boolean {
-            if (abs(delta) < 1e-6f) {
-                return origin in bMin..bMax
-            }
-            val inv = 1f / delta
-            var t1 = (bMin - origin) * inv
-            var t2 = (bMax - origin) * inv
+        val dx = bx - ax
+        if (abs(dx) < 1e-6f) {
+            if (ax < minX || ax > maxX) return -1f
+        } else {
+            val inv = 1f / dx
+            var t1 = (minX - ax) * inv
+            var t2 = (maxX - ax) * inv
             if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
             if (t1 > tMin) tMin = t1
             if (t2 < tMax) tMax = t2
-            return tMin <= tMax
+            if (tMin > tMax) return -1f
         }
 
-        if (!clipAxis(a.x, dx, minX, maxX)) return false
-        if (!clipAxis(a.y, dy, minY, maxY)) return false
-        if (!clipAxis(a.z, dz, minZ, maxZ)) return false
-        return tMin <= tMax
+        val dy = by - ay
+        if (abs(dy) < 1e-6f) {
+            if (ay < minY || ay > maxY) return -1f
+        } else {
+            val inv = 1f / dy
+            var t1 = (minY - ay) * inv
+            var t2 = (maxY - ay) * inv
+            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+            if (t1 > tMin) tMin = t1
+            if (t2 < tMax) tMax = t2
+            if (tMin > tMax) return -1f
+        }
+
+        val dz = bz - az
+        if (abs(dz) < 1e-6f) {
+            if (az < minZ || az > maxZ) return -1f
+        } else {
+            val inv = 1f / dz
+            var t1 = (minZ - az) * inv
+            var t2 = (maxZ - az) * inv
+            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+            if (t1 > tMin) tMin = t1
+            if (t2 < tMax) tMax = t2
+            if (tMin > tMax) return -1f
+        }
+        return if (tMin <= tMax) tMin else -1f
     }
+
+    internal fun segmentHitsBox(
+        ax: Float, ay: Float, az: Float,
+        bx: Float, by: Float, bz: Float,
+        minX: Float, maxX: Float,
+        minY: Float, maxY: Float,
+        minZ: Float, maxZ: Float
+    ): Boolean = segmentHitBoxT(ax, ay, az, bx, by, bz, minX, maxX, minY, maxY, minZ, maxZ) >= 0f
 
     /**
      * Computes the next world-space intermediate waypoint when a soldier/bot wants to enter,

@@ -23,6 +23,7 @@ import com.example.game.core.HudSnapshot
 import com.example.game.core.MatchConfig
 import com.example.game.core.SquadOrder
 import com.example.game.core.SquadReinforcement
+import com.example.game.core.VehicleCustomizationConfig
 import com.example.game.render.FrontlineGLRenderer
 import com.example.game.render.FrontlineGLView
 import com.example.game.render.RenderDiagnostics
@@ -91,7 +92,11 @@ data class PostMatchSummary(
     val alliesTickets: Int,
     val axisTickets: Int,
     val activeOperation: GrandOperationArc? = null,
-    val operationDayIndex: Int = 0
+    val operationDayIndex: Int = 0,
+    val vehiclesDestroyed: Int = 0,
+    val previousRank: Int = 1,
+    val newRank: Int = 1,
+    val bestKillstreak: Int = 0
 )
 
 class FrontlineViewModel(application: Application) : AndroidViewModel(application) {
@@ -142,6 +147,7 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
     private var activeOperationDayIdx = 0
     private var activeSim: GameSimulation? = null
     private var matchFinalized = false
+    private var quickDeployMapCursor = 0
 
     val glRenderer = FrontlineGLRenderer(
         onHudSnapshot = { snap ->
@@ -185,12 +191,14 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
     private fun syncActiveSoldierToViewer() {
         val s = activeSoldier() ?: return
         val faction = Faction.entries.firstOrNull { it.id == s.factionId } ?: Faction.UK
+        val cls = CombatClass.entries.firstOrNull { it.id == s.combatClassId } ?: CombatClass.ASSAULT
         val wc = weaponCustomizations.value.firstOrNull { it.weaponId == s.primaryWeaponId }
         val finish = WeaponFinish.entries.firstOrNull { it.id == wc?.finishId } ?: WeaponFinish.FACTORY_BLUED
         val optic = OpticType.entries.firstOrNull { it.id == wc?.opticId } ?: OpticType.IRON_SIGHTS
         updateViewer {
             it.copy(
                 faction = faction,
+                combatClass = cls,
                 uniformStyle = s.uniformStyle,
                 helmetStyle = s.helmetStyle,
                 facePaint = s.facePaintIndex,
@@ -213,6 +221,10 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
             else -> RenderSceneMode.MAIN_MENU_DIORAMA
         }
         if (screen != AppScreen.IN_GAME) {
+            if (screen != AppScreen.LOADING_MAP && screen != AppScreen.POST_MATCH) {
+                activeSim = null
+                glRenderer.simulation = null
+            }
             syncActiveSoldierToViewer()
         }
     }
@@ -295,6 +307,9 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun launchQuickDeploy() {
+        val quickMaps = listOf("meridian", "vardheim", "sahara", "furnace_harbor", "red_monastery", "iron_meadow")
+        val chosenMap = quickMaps[quickDeployMapCursor % quickMaps.size]
+        quickDeployMapCursor++
         val s = activeSoldier()
         val f = Faction.entries.firstOrNull { it.id == s?.factionId } ?: Faction.UK
         val c = CombatClass.entries.firstOrNull { it.id == s?.combatClassId } ?: CombatClass.ASSAULT
@@ -305,7 +320,7 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
         val optic = OpticType.entries.firstOrNull { it.id == wc?.opticId } ?: OpticType.IRON_SIGHTS
         startMatch(
             MatchConfig(
-                mapId = "meridian",
+                mapId = chosenMap,
                 mode = GameMode.CONQUEST,
                 difficulty = BotDifficulty.NORMAL,
                 botCountPerTeam = 6,
@@ -340,7 +355,8 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
                 playerRole = CombatRole.entries.first { it.parentClass == c },
                 playerPrimaryId = primary,
                 playerSecondaryId = s?.secondaryWeaponId ?: c.defaultSecondaryId,
-                playerOptic = optic
+                playerOptic = optic,
+                isTrainingRange = true
             )
         )
     }
@@ -397,7 +413,43 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private fun enrichMatchConfig(raw: MatchConfig): MatchConfig {
+        val specsMap = if (raw.weaponSpecializations.isNotEmpty()) {
+            raw.weaponSpecializations
+        } else {
+            weaponCustomizations.value.associate { wc ->
+                wc.weaponId to WeaponCatalog.validateSpecializations(wc.activeSpecs())
+            }.filterValues { it.isNotEmpty() }
+        }
+        val vehMap = if (raw.vehicleCustomizations.isNotEmpty()) {
+            raw.vehicleCustomizations
+        } else {
+            vehicleCustomizations.value.associate { vc ->
+                vc.vehicleId to VehicleCustomizationConfig(
+                    paintId = vc.paintId,
+                    wearLevel = vc.wearLevel,
+                    exteriorKitIndex = vc.exteriorKitIndex
+                )
+            }
+        }
+        val wc = weaponCustomizations.value.firstOrNull { it.weaponId == raw.playerPrimaryId }
+        val resolvedOptic = if (raw.playerOptic == OpticType.IRON_SIGHTS && wc != null) {
+            OpticType.entries.firstOrNull { it.id == wc.opticId } ?: raw.playerOptic
+        } else raw.playerOptic
+        val resolvedFinish = if (raw.playerWeaponFinish == WeaponFinish.FACTORY_BLUED && wc != null) {
+            WeaponFinish.entries.firstOrNull { it.id == wc.finishId } ?: raw.playerWeaponFinish
+        } else raw.playerWeaponFinish
+
+        return raw.copy(
+            playerOptic = resolvedOptic,
+            playerWeaponFinish = resolvedFinish,
+            weaponSpecializations = specsMap,
+            vehicleCustomizations = vehMap
+        )
+    }
+
     fun startMatch(config: MatchConfig) {
+        val enriched = enrichMatchConfig(config)
         soundEngine.play(SoundCue.UI_CLICK)
         matchFinalized = false
         _postMatch.value = null
@@ -405,21 +457,21 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
         glRenderer.sceneMode = RenderSceneMode.MAIN_MENU_DIORAMA
 
         viewModelScope.launch {
-            _loadingState.value = LoadingState(config, 0.12f, "Calculando topografía del mapa...", "Building terrain heightfield...")
+            _loadingState.value = LoadingState(enriched, 0.12f, "Calculando topografía del mapa...", "Building terrain heightfield...")
             delay(180)
-            _loadingState.value = LoadingState(config, 0.36f, "Cargando estructuras y fortificaciones...", "Loading structures & fortifications...")
+            _loadingState.value = LoadingState(enriched, 0.36f, "Cargando estructuras y fortificaciones...", "Loading structures & fortifications...")
             val sim = withContext(Dispatchers.Default) {
-                GameSimulation(config, soundEngine, settings.value)
+                GameSimulation(enriched, soundEngine, settings.value)
             }
             delay(180)
-            _loadingState.value = LoadingState(config, 0.65f, "Desplegando vehículos y escuadras IA...", "Deploying vehicles & AI squads...")
+            _loadingState.value = LoadingState(enriched, 0.65f, "Desplegando vehículos y escuadras IA...", "Deploying vehicles & AI squads...")
             delay(180)
-            _loadingState.value = LoadingState(config, 0.90f, "Sintetizando audio espacial...", "Warming spatial audio bank...")
+            _loadingState.value = LoadingState(enriched, 0.90f, "Sintetizando audio espacial...", "Warming spatial audio bank...")
             delay(160)
             activeSim = sim
             glRenderer.simulation = sim
             _hudSnapshot.value = sim.buildHudSnapshot()
-            _loadingState.value = LoadingState(config, 1.0f, "Despliegue listo", "Ready for deployment", isReady = true)
+            _loadingState.value = LoadingState(enriched, 1.0f, "Despliegue listo", "Ready for deployment", isReady = true)
             delay(200)
             navigate(AppScreen.IN_GAME)
         }
@@ -439,14 +491,22 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
         p.combatRole = CombatRole.entries.first { it.parentClass == newClass }
         p.primaryWeaponId = newClass.defaultPrimaryId
         p.secondaryWeaponId = newClass.defaultSecondaryId
+        p.primarySpecIds = WeaponCatalog.validateSpecializations(
+            weaponCustomizations.value.firstOrNull { it.weaponId == p.primaryWeaponId }?.activeSpecs().orEmpty()
+        )
+        p.secondarySpecIds = WeaponCatalog.validateSpecializations(
+            weaponCustomizations.value.firstOrNull { it.weaponId == p.secondaryWeaponId }?.activeSpecs().orEmpty()
+        )
         p.activeSlot = 0
         p.isReloading = false
         val w = WeaponCatalog.byId(p.primaryWeaponId)
         val sec = WeaponCatalog.byId(p.secondaryWeaponId)
-        p.magAmmo = w.magSize
-        p.reserveAmmo = w.magSize * w.reserveMags
-        p.secondaryMag = sec.magSize
-        p.secondaryReserve = sec.magSize * sec.reserveMags
+        val effW = WeaponCatalog.computeEffectiveStats(w, p.primarySpecIds)
+        val effSec = WeaponCatalog.computeEffectiveStats(sec, p.secondarySpecIds)
+        p.magAmmo = effW.magSize
+        p.reserveAmmo = effW.magSize * w.reserveMags
+        p.secondaryMag = effSec.magSize
+        p.secondaryReserve = effSec.magSize * sec.reserveMags
         p.gadgetCharges = 2
         soundEngine.play(SoundCue.RELOAD_CLACK)
     }
@@ -467,6 +527,9 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        activeSim = null
+        glRenderer.simulation = null
+        glView.queueEvent { glRenderer.clearCaches() }
         soundEngine.shutdown()
         super.onCleared()
     }
@@ -481,7 +544,18 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun onMatchFinished(snap: HudSnapshot) {
         val sim = activeSim ?: return
+        val mapId = sim.config.mapId
+        val modeId = sim.config.mode.id
+        val combatClass = sim.player.combatClass
+        val primaryWeaponId = sim.player.primaryWeaponId
+        val activeVehicleId = snap.activeVehicle?.id
+        val campaignMissionId = sim.config.campaignMission?.id
         val victory = snap.winnerTeam == 0
+        val curProf = profile.value
+        val prevXp = curProf?.totalXp ?: 0L
+        val earnedXp = (snap.playerScore + if (victory) 250 else 90).toLong()
+        val prevRank = curProf?.rank ?: 1
+        val nextRank = ((prevXp + earnedXp) / 500L).toInt() + 1
         val summary = PostMatchSummary(
             config = sim.config,
             victory = victory,
@@ -494,26 +568,33 @@ class FrontlineViewModel(application: Application) : AndroidViewModel(applicatio
             alliesTickets = snap.alliesTickets,
             axisTickets = snap.axisTickets,
             activeOperation = _selectedOperation.value,
-            operationDayIndex = activeOperationDayIdx
+            operationDayIndex = activeOperationDayIdx,
+            vehiclesDestroyed = snap.playerVehiclesDestroyed,
+            previousRank = prevRank,
+            newRank = nextRank,
+            bestKillstreak = snap.bestKillstreak
         )
         _postMatch.value = summary
+        activeSim = null
+        glRenderer.simulation = null
+        glRenderer.sceneMode = RenderSceneMode.MAIN_MENU_DIORAMA
         glView.queueEvent { glRenderer.releaseMatchResources() }
         viewModelScope.launch {
             repo.recordMatchResult(
-                mapId = sim.config.mapId,
-                modeId = sim.config.mode.id,
-                combatClass = sim.player.combatClass,
-                weaponId = sim.player.primaryWeaponId,
-                vehicleId = null,
+                mapId = mapId,
+                modeId = modeId,
+                combatClass = combatClass,
+                weaponId = primaryWeaponId,
+                vehicleId = activeVehicleId,
                 victory = victory,
                 kills = snap.playerKills,
                 deaths = snap.playerDeaths,
                 assists = snap.playerAssists,
                 revives = snap.playerRevives,
                 captures = snap.playerCaptures,
-                vehiclesDestroyed = 0,
+                vehiclesDestroyed = snap.playerVehiclesDestroyed,
                 score = snap.playerScore,
-                campaignMissionId = sim.config.campaignMission?.id
+                campaignMissionId = campaignMissionId
             )
             navigate(AppScreen.POST_MATCH)
         }

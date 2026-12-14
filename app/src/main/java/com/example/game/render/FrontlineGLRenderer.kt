@@ -28,6 +28,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 enum class RenderSceneMode {
@@ -49,9 +50,12 @@ data class ViewerPreviewConfig(
     val weaponOptic: OpticType = OpticType.IRON_SIGHTS,
     val vehicleId: String = "sherman_m4",
     val vehiclePaint: VehiclePaint = VehiclePaint.FACTORY_OLIVE,
+    val vehicleWear: Float = 0.30f,
+    val vehicleExteriorKit: Int = 0,
     val yawDeg: Float = 32f,
     val pitchDeg: Float = 14f,
-    val zoomDist: Float = 3.2f
+    val zoomDist: Float = 3.2f,
+    val combatClass: com.example.game.core.CombatClass = com.example.game.core.CombatClass.ASSAULT
 )
 
 data class RenderDiagnostics(
@@ -100,6 +104,10 @@ class FrontlineGLRenderer(
     private val hullMatrix = FloatArray(16)
     private val turretMatrix = FloatArray(16)
     private val boneMatrices = SoldierBoneMatrices()
+    private val soldierPose = MutableSoldierPose()
+    private val camPosScratch = Vec3()
+    private val lookAtScratch = Vec3()
+    private val fwdScratch = Vec3()
 
     private var surfaceWidth = 1280
     private var surfaceHeight = 720
@@ -130,18 +138,27 @@ class FrontlineGLRenderer(
     private var dioramaWallMesh: GpuMesh? = null
     private var fxBank: LowPolyWorldModels.FxMeshBank? = null
 
-    private val soldierMeshCache = mutableMapOf<String, LowPolyModels.SoldierModelSet>()
-    private val fpArmCache = mutableMapOf<String, LowPolyModels.FirstPersonArmSet>()
-    private val weaponMeshCache = mutableMapOf<String, LowPolyModels.WeaponModelSet>()
-    private val vehicleMeshCache = mutableMapOf<String, LowPolyModels.VehicleModelSet>()
+    private val soldierMeshCache = java.util.LinkedHashMap<String, LowPolyModels.SoldierModelSet>(32, 0.75f, true)
+    private val fpArmCache = java.util.LinkedHashMap<String, LowPolyModels.FirstPersonArmSet>(16, 0.75f, true)
+    private val weaponMeshCache = java.util.LinkedHashMap<String, LowPolyModels.WeaponModelSet>(20, 0.75f, true)
+    private val vehicleMeshCache = java.util.LinkedHashMap<String, LowPolyModels.VehicleModelSet>(16, 0.75f, true)
 
     private var lastFrameNs = System.nanoTime()
     private var fpsAccumFrames = 0
     private var fpsAccumTime = 0f
     private var currentFps = 30
     private var hudEmitAccum = 0f
+    private var simStepAccum = 0f
     private var animClock = 0f
     private var activeResScale = 1.0f
+
+    // First-person viewmodel look-sway inertia & breathing state (zero-alloc)
+    private var lastVmYawDeg = 0f
+    private var lastVmPitchDeg = 0f
+    private var vmSwayX = 0f
+    private var vmSwayY = 0f
+    private var vmHasPrevLook = false
+    private var vmLastClock = 0f
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
@@ -151,8 +168,8 @@ class FrontlineGLRenderer(
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         val glVersion = GLES20.glGetString(GLES20.GL_VERSION) ?: ""
         GpuMesh.useVaoIfSupported = eglRequestedEs3 && glVersion.contains("OpenGL ES 3.")
-        shader.compile()
         clearCaches()
+        shader.compile()
         textureAtlas.uploadIfNeeded()
         buildSharedMeshes()
         drainGlErrors("onSurfaceCreated")
@@ -167,6 +184,10 @@ class FrontlineGLRenderer(
 
     fun releaseMatchResources() {
         lastLoadedMapId = null
+        simStepAccum = 0f
+        vmHasPrevLook = false
+        vmSwayX = 0f
+        vmSwayY = 0f
         terrainMesh?.dispose(); terrainMesh = null
         mapSkyDomeMesh?.dispose(); mapSkyDomeMesh = null
         structureMeshesIntact.values.forEach { it.dispose() }; structureMeshesIntact.clear()
@@ -184,8 +205,9 @@ class FrontlineGLRenderer(
         }
     }
 
-    private fun clearCaches() {
+    internal fun clearCaches() {
         releaseMatchResources()
+        shader.dispose()
         textureAtlas.dispose()
         menuSkyDomeMesh?.dispose(); menuSkyDomeMesh = null
         flagAlliesMesh?.dispose(); flagAlliesMesh = null
@@ -245,7 +267,7 @@ class FrontlineGLRenderer(
             addCylinder(0f, 0.01f, 0f, 2.2f, 2.0f, 0.05f, 12, 0.28f, 0.29f, 0.26f)
         }.build()
         dioramaWallMesh = LowPolyWorldModels.buildStructureMesh(BuildingArchStyle.EUROPEAN_TOWNHOUSE, 7f, 6f, 4f, damaged = true)
-        menuSkyDomeMesh = LowPolyWorldModels.buildSkyDomeMesh(0.06f, 0.09f, 0.12f, 0.18f, 0.20f, 0.22f)
+        menuSkyDomeMesh = LowPolyWorldModels.buildSkyDomeMesh(0.06f, 0.09f, 0.12f, 0.18f, 0.20f, 0.22f, Vec3(0.65f, 0.55f, 0.48f), 1.05f, 0.84f, 0.62f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -287,11 +309,15 @@ class FrontlineGLRenderer(
             fpsAccumTime = 0f
         }
 
+        if (shader.programId == 0) return
         GLES20.glUseProgram(shader.programId)
         textureAtlas.bind(0)
         GLES20.glUniform1i(shader.uAtlasTex, 0)
         GLES20.glUniform1f(shader.uUseTexAtlas, if (textureAtlas.textureId != 0) 1f else 0f)
 
+        if (sceneMode != RenderSceneMode.ACTIVE_MATCH) {
+            simStepAccum = 0f
+        }
         when (sceneMode) {
             RenderSceneMode.MAIN_MENU_DIORAMA -> renderMainMenuDiorama()
             RenderSceneMode.COMPANY_VIEWER -> renderCompanyViewer()
@@ -310,7 +336,8 @@ class FrontlineGLRenderer(
         camPos: Vec3,
         atmo: LightingAtmosphere,
         fogR: Float, fogG: Float, fogB: Float,
-        fogStart: Float, fogEnd: Float
+        fogStart: Float, fogEnd: Float,
+        waterLevel: Float = -10f
     ) {
         GLES20.glClearColor(fogR, fogG, fogB, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
@@ -324,6 +351,8 @@ class FrontlineGLRenderer(
         GLES20.glUniform1f(shader.uWeatherFactor, 1.0f)
         GLES20.glUniform1f(shader.uRimStrength, atmo.rimStrength)
         GLES20.glUniform1f(shader.uUnlitMode, 0f)
+        if (shader.uWaterLevel >= 0) GLES20.glUniform1f(shader.uWaterLevel, waterLevel)
+        if (shader.uAnimTime >= 0) GLES20.glUniform1f(shader.uAnimTime, animClock)
     }
 
     private fun drawSkyDome(mesh: GpuMesh?, camPos: Vec3, scale: Float) {
@@ -404,7 +433,7 @@ class FrontlineGLRenderer(
         // Hero Soldier standing alert with gentle breathing & contact shadow
         val vc = viewerConfig
         drawContactShadow(-0.4f, 0.03f, 0f, sx = 1.1f, sz = 1.1f)
-        val set = getOrBuildSoldier(vc.faction, vc.uniformStyle, vc.helmetStyle, vc.facePaint, vc.backpackStyle, highDetail = true)
+        val set = getOrBuildSoldier(vc.faction, vc.uniformStyle, vc.helmetStyle, vc.facePaint, vc.backpackStyle, highDetail = true, combatClass = vc.combatClass)
         drawArticulatedSoldier(
             set = set,
             x = -0.4f, y = 0f, z = 0f,
@@ -457,7 +486,7 @@ class FrontlineGLRenderer(
 
         craterMesh?.let { drawMesh(it, 0f, -0.05f, 0f, sx = 1.6f, sy = 1f, sz = 1.6f, tintR = 0.35f, tintG = 0.38f, tintB = 0.34f) }
         drawContactShadow(0f, 0.04f, 0f, sx = 1.0f, sz = 1.0f)
-        val set = getOrBuildSoldier(vc.faction, vc.uniformStyle, vc.helmetStyle, vc.facePaint, vc.backpackStyle, highDetail = true)
+        val set = getOrBuildSoldier(vc.faction, vc.uniformStyle, vc.helmetStyle, vc.facePaint, vc.backpackStyle, highDetail = true, combatClass = vc.combatClass)
         drawArticulatedSoldier(
             set = set,
             x = 0f, y = 0f, z = 0f,
@@ -523,7 +552,7 @@ class FrontlineGLRenderer(
 
         craterMesh?.let { drawMesh(it, 0f, -0.05f, 0f, sx = 4.6f, sy = 1f, sz = 4.6f, tintR = 0.34f, tintG = 0.36f, tintB = 0.34f) }
         drawContactShadow(0f, 0.04f, 0f, sx = spec.width * 1.1f, sz = spec.length * 1.05f)
-        val vSet = getOrBuildVehicle(spec, vc.vehiclePaint)
+        val vSet = getOrBuildVehicle(spec, vc.vehiclePaint, vc.vehicleWear, vc.vehicleExteriorKit)
         val yLift = if (spec.category.isPlane()) 1.8f else 0f
         drawVehicleSet(
             set = vSet,
@@ -546,7 +575,19 @@ class FrontlineGLRenderer(
         val sim = simulation ?: return
         sim.settings = settings
         if (!sim.isPaused) {
-            sim.step(dt)
+            simStepAccum = (simStepAccum + dt).coerceAtMost(FIXED_SIM_DT * 3f)
+            var substeps = 0
+            while (simStepAccum >= FIXED_SIM_DT && substeps < 3) {
+                sim.step(FIXED_SIM_DT)
+                simStepAccum -= FIXED_SIM_DT
+                substeps++
+            }
+            if (substeps == 0 && simStepAccum > 0.002f) {
+                sim.step(simStepAccum)
+                simStepAccum = 0f
+            }
+        } else {
+            simStepAccum = 0f
         }
 
         val map = sim.map
@@ -554,7 +595,11 @@ class FrontlineGLRenderer(
         if (lastLoadedMapId != map.id) {
             releaseMatchResources()
             terrainMesh = LowPolyWorldModels.buildTerrainMesh(map, gridStep = if (settings.graphicsProfile.renderScale < 0.65f) 42 else 56)
-            mapSkyDomeMesh = LowPolyWorldModels.buildSkyDomeMesh(atmo.zenithR, atmo.zenithG, atmo.zenithB, map.fogR, map.fogG, map.fogB)
+            mapSkyDomeMesh = LowPolyWorldModels.buildSkyDomeMesh(
+                atmo.zenithR, atmo.zenithG, atmo.zenithB,
+                map.fogR, map.fogG, map.fogB,
+                atmo.sunDir, atmo.sunR, atmo.sunG, atmo.sunB
+            )
             for (pt in MapPropType.entries) {
                 propMeshes[pt] = LowPolyWorldModels.buildPropMesh(pt, map)
             }
@@ -563,20 +608,37 @@ class FrontlineGLRenderer(
 
         val p = sim.player
         val drawDist = settings.drawDistance
-        val camPos = Vec3()
-        val lookAt = Vec3()
+        val camPos = camPosScratch
+        val lookAt = lookAtScratch
+        val fwd = fwdScratch
         val activeVehicle = if (p.inVehicleId > 0) sim.vehicles.firstOrNull { it.id == p.inVehicleId && it.alive } else null
 
         if (activeVehicle != null) {
             val yr = Math.toRadians(p.yawDeg.toDouble()).toFloat()
             val pr = Math.toRadians(p.pitchDeg.toDouble()).toFloat()
-            val fwd = Vec3(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
+            fwd.set(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
             if (activeVehicle.spec.category.isPlane()) {
-                camPos.copyFrom(activeVehicle.position - fwd * 9.5f + Vec3(0f, 2.8f, 0f))
-                lookAt.copyFrom(activeVehicle.position + fwd * 14f)
+                camPos.set(
+                    activeVehicle.position.x - fwd.x * 9.5f,
+                    activeVehicle.position.y - fwd.y * 9.5f + 2.8f,
+                    activeVehicle.position.z - fwd.z * 9.5f
+                )
+                lookAt.set(
+                    activeVehicle.position.x + fwd.x * 14f,
+                    activeVehicle.position.y + fwd.y * 14f,
+                    activeVehicle.position.z + fwd.z * 14f
+                )
             } else {
-                camPos.copyFrom(activeVehicle.position - fwd * 7.2f + Vec3(0f, activeVehicle.spec.height + 1.8f, 0f))
-                lookAt.copyFrom(activeVehicle.position + fwd * 14f + Vec3(0f, 1.2f, 0f))
+                camPos.set(
+                    activeVehicle.position.x - fwd.x * 7.2f,
+                    activeVehicle.position.y - fwd.y * 7.2f + activeVehicle.spec.height + 1.8f,
+                    activeVehicle.position.z - fwd.z * 7.2f
+                )
+                lookAt.set(
+                    activeVehicle.position.x + fwd.x * 14f,
+                    activeVehicle.position.y + fwd.y * 14f + 1.2f,
+                    activeVehicle.position.z + fwd.z * 14f
+                )
             }
         } else if (!p.alive) {
             val yr = Math.toRadians((animClock * 22f).toDouble()).toFloat()
@@ -588,10 +650,10 @@ class FrontlineGLRenderer(
                 p.stance == SoldierStance.SWIMMING -> SoldierStance.SWIMMING.eyeHeight
                 else -> 1.65f - p.crouchBlend * 1.23f // Smooth interpolation between standing (1.65), crouch (1.03), prone (0.42)
             }
-            val leanX = p.leanAmount * 0.35f
+            val leanX = p.leanAmount * 0.42f
             val yr = Math.toRadians(p.yawDeg.toDouble()).toFloat()
             val pr = Math.toRadians((p.pitchDeg + p.recoilPitch * 0.25f).toDouble()).toFloat()
-            val fwd = Vec3(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
+            fwd.set(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
             val rightX = -cos(yr); val rightZ = sin(yr)
 
             if (thirdPersonMode) {
@@ -599,7 +661,7 @@ class FrontlineGLRenderer(
                 lookAt.set(p.position.x + fwd.x * 12f, p.position.y + eyeH + fwd.y * 12f, p.position.z + fwd.z * 12f)
             } else {
                 camPos.set(p.position.x + rightX * leanX, p.position.y + eyeH + bobY, p.position.z + rightZ * leanX)
-                lookAt.copyFrom(camPos + fwd * 20f)
+                lookAt.set(camPos.x + fwd.x * 20f, camPos.y + fwd.y * 20f, camPos.z + fwd.z * 20f)
             }
         }
 
@@ -608,9 +670,13 @@ class FrontlineGLRenderer(
         val adsFov = sim.config.playerOptic.zoomFov
         val targetFov = if (activeVehicle == null) baseFov + (adsFov - baseFov) * p.adsBlend else baseFov
         setupProjection(targetFov, 0.1f, drawDist + 65f)
-        Matrix.setLookAtM(viewMatrix, 0, camPos.x, camPos.y, camPos.z, lookAt.x, lookAt.y, lookAt.z, 0f, 1f, 0f)
+        val yrCam = Math.toRadians(p.yawDeg.toDouble()).toFloat()
+        val leanTilt = if (activeVehicle == null && !thirdPersonMode && p.alive) p.leanAmount * 0.12f else 0f
+        val upX = -cos(yrCam) * leanTilt
+        val upZ = sin(yrCam) * leanTilt
+        Matrix.setLookAtM(viewMatrix, 0, camPos.x, camPos.y, camPos.z, lookAt.x, lookAt.y, lookAt.z, upX, 1f, upZ)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-        setSceneUniforms(camPos, atmo, map.fogR, map.fogG, map.fogB, drawDist * 0.30f, drawDist)
+        setSceneUniforms(camPos, atmo, map.fogR, map.fogG, map.fogB, drawDist * 0.30f, drawDist, waterLevel = map.waterLevel)
 
         val camFwdX = (lookAt.x - camPos.x)
         val camFwdZ = (lookAt.z - camPos.z)
@@ -713,12 +779,16 @@ class FrontlineGLRenderer(
         // 6. Multi-part Articulated Vehicles
         for (v in sim.vehicles) {
             if (!v.alive || !inFrustum(v.position.x, v.position.z, 10f)) continue
-            val paint = if (v.team == 1 && v.spec.faction == Faction.GERMANY) VehiclePaint.FELDGRAU
+            val defaultPaint = if (v.team == 1 && v.spec.faction == Faction.GERMANY) VehiclePaint.FELDGRAU
             else if (map.id == "sahara") VehiclePaint.AFRIKA_TAN
             else if (map.id == "vardheim") VehiclePaint.WINTER_CAMO
             else VehiclePaint.FACTORY_OLIVE
+            val custom = if (v.team != 1 || sim.player.inVehicleId == v.id) sim.config.vehicleCustomizations[v.spec.id] else null
+            val paint = if (custom != null) VehiclePaint.entries.firstOrNull { it.id == custom.paintId } ?: defaultPaint else defaultPaint
+            val wear = custom?.wearLevel ?: 0.30f
+            val kit = custom?.exteriorKitIndex ?: 0
 
-            val vSet = getOrBuildVehicle(v.spec, paint)
+            val vSet = getOrBuildVehicle(v.spec, paint, wear, kit)
             val tint = if (v.onFire) 0.58f else 1f
 
             if (drawSoftShadows && !v.spec.category.isPlane()) {
@@ -753,7 +823,7 @@ class FrontlineGLRenderer(
             if (dist > drawDist) continue
 
             val useHighDetail = isHighProfile && dist < 34f
-            val set = getOrBuildSoldier(s.faction, s.uniformStyle, s.helmetStyle, s.facePaint, s.backpackStyle, highDetail = useHighDetail)
+            val set = getOrBuildSoldier(s.faction, s.uniformStyle, s.helmetStyle, s.facePaint, s.backpackStyle, highDetail = useHighDetail, combatClass = s.combatClass)
             val hitTint = if (s.hitFlashTimer > 0f && s.alive) 1.38f else 1.0f
 
             if (drawSoftShadows && dist < 45f && !s.isParachuting) {
@@ -770,6 +840,13 @@ class FrontlineGLRenderer(
             val hSpeed = kotlin.math.sqrt(s.velocity.x * s.velocity.x + s.velocity.z * s.velocity.z)
             val speedRatio = (hSpeed / 5.4f).coerceIn(0f, 1.35f)
             val boltCycleProg = if (s.boltCycleTimer > 0f) (1f - s.boltCycleTimer / 0.55f).coerceIn(0f, 1f) else 0f
+            val curWeaponId = s.currentWeaponId()
+            val thirdPersonFinish = if (s.isPlayer) sim.config.playerWeaponFinish else WeaponFinish.FACTORY_BLUED
+            val thirdPersonOptic = when {
+                s.isPlayer -> sim.config.playerOptic
+                s.activeSlot == 0 && s.combatClass == com.example.game.core.CombatClass.RECON -> OpticType.ZF4_3X
+                else -> OpticType.IRON_SIGHTS
+            }
 
             drawArticulatedSoldier(
                 set = set,
@@ -796,9 +873,9 @@ class FrontlineGLRenderer(
                 hitFlashTimer = s.hitFlashTimer,
                 reloadProgress = reloadProg,
                 isTacticalReload = s.isTacticalReload,
-                weaponId = s.currentWeaponId(),
-                finish = WeaponFinish.FACTORY_BLUED,
-                optic = OpticType.IRON_SIGHTS,
+                weaponId = curWeaponId,
+                finish = thirdPersonFinish,
+                optic = thirdPersonOptic,
                 tintBoost = hitTint
             )
         }
@@ -843,6 +920,52 @@ class FrontlineGLRenderer(
                 )
                 if (unlit) GLES20.glUniform1f(shader.uUnlitMode, 0f)
             }
+
+            // Volumetric low-poly concealment domes for active smoke screens
+            for (sc in sim.smokeClouds) {
+                if (!inFrustum(sc.position.x, sc.position.z, sc.radius + 4f)) continue
+                val fade = (sc.lifeSec / 2.2f).coerceIn(0.25f, 1f)
+                val baseR = sc.radius * 0.52f * fade
+                for (k in 0 until 5) {
+                    val ang = animClock * 0.35f + k * 1.2566f
+                    val ox = if (k == 0) 0f else cos(ang) * sc.radius * 0.40f
+                    val oz = if (k == 0) 0f else sin(ang) * sc.radius * 0.40f
+                    val oy = if (k == 0) 2.2f else 1.25f + (k % 2) * 0.8f
+                    val sScale = baseR * (if (k == 0) 1.25f else 0.88f)
+                    drawMesh(
+                        mesh = bank.smokePuff,
+                        x = sc.position.x + ox,
+                        y = sc.position.y + oy,
+                        z = sc.position.z + oz,
+                        yawDeg = (animClock * 18f + k * 72f) % 360f,
+                        sx = sScale, sy = sScale * 0.78f, sz = sScale,
+                        tintR = 0.82f, tintG = 0.84f, tintB = 0.86f
+                    )
+                }
+            }
+
+            // Firestorm / Survival shrinking safe-zone ember perimeter in 3D
+            if (sim.config.mode == GameMode.FINAL_STAND || sim.config.mode == GameMode.SURVIVAL) {
+                val ringR = sim.fireRingRadius
+                val markerCount = 16
+                GLES20.glUniform1f(shader.uUnlitMode, 1f)
+                for (i in 0 until markerCount) {
+                    val ang = i * (6.28318f / markerCount) + animClock * 0.04f
+                    val fx = cos(ang) * ringR
+                    val fz = sin(ang) * ringR
+                    if (!inFrustum(fx, fz, 12f)) continue
+                    val fy = sim.surfaceHeightAt(fx, fz)
+                    val pulse = 1.6f + sin(animClock * 4f + i) * 0.4f
+                    drawMesh(
+                        mesh = bank.fireball,
+                        x = fx, y = fy + pulse * 0.8f, z = fz,
+                        yawDeg = (animClock * 45f + i * 25f) % 360f,
+                        sx = 1.4f, sy = pulse * 2.2f, sz = 1.4f,
+                        tintR = 1.0f, tintG = 0.36f, tintB = 0.08f
+                    )
+                }
+                GLES20.glUniform1f(shader.uUnlitMode, 0f)
+            }
         }
 
         // 9. Atmospheric Weather Effects (Snow, Rain, Sandstorm, Industrial Embers)
@@ -878,6 +1001,10 @@ class FrontlineGLRenderer(
         // 10. First-Person Viewmodel (Sleeved Arms + Gloved Hands + Animated Weapon + Muzzle Flash)
         if (p.alive && !p.isDowned && activeVehicle == null && !thirdPersonMode) {
             renderFirstPersonViewmodel(sim, p)
+        } else {
+            vmHasPrevLook = false
+            vmSwayX = 0f
+            vmSwayY = 0f
         }
 
         // Emit HUD snapshot ~18 Hz
@@ -893,7 +1020,7 @@ class FrontlineGLRenderer(
         Matrix.setIdentityM(viewMatrix, 0)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        val wSet = getOrBuildWeapon(p.currentWeaponId(), viewerConfig.weaponFinish, sim.config.playerOptic)
+        val wSet = getOrBuildWeapon(p.currentWeaponId(), sim.config.playerWeaponFinish, sim.config.playerOptic)
         val armSet = getOrBuildFirstPersonArms(p.faction, p.uniformStyle)
 
         val ads = p.adsBlend
@@ -908,25 +1035,50 @@ class FrontlineGLRenderer(
         val reloadWave = if (reloadProgress > 0f) sin(reloadProgress * Math.PI.toFloat()) else 0f
         val boltCycleProg = if (p.boltCycleTimer > 0f) (1f - p.boltCycleTimer / 0.55f).coerceIn(0f, 1f) else 0f
 
+        // Smooth camera-look sway inertia + subtle figure-8 breathing
+        val vmDt = if (vmHasPrevLook) (animClock - vmLastClock).coerceIn(0.001f, 0.05f) else 0.016f
+        vmLastClock = animClock
+        if (!vmHasPrevLook) {
+            lastVmYawDeg = p.yawDeg
+            lastVmPitchDeg = p.pitchDeg
+            vmHasPrevLook = true
+        } else {
+            val rawYawDelta = ((p.yawDeg - lastVmYawDeg + 540f) % 360f) - 180f
+            val pitchDelta = p.pitchDeg - lastVmPitchDeg
+            lastVmYawDeg = p.yawDeg
+            lastVmPitchDeg = p.pitchDeg
+            val swayScale = 1f - ads * 0.72f
+            vmSwayX = (vmSwayX - rawYawDelta * 0.0018f * swayScale).coerceIn(-0.045f, 0.045f)
+            vmSwayY = (vmSwayY - pitchDelta * 0.0015f * swayScale).coerceIn(-0.038f, 0.038f)
+        }
+        val swayDecay = (1f - vmDt * 9.5f).coerceIn(0f, 1f)
+        vmSwayX *= swayDecay
+        vmSwayY *= swayDecay
+
+        val breathScale = 1f - ads * 0.78f
+        val breathX = sin(animClock * 1.6f) * 0.0045f * breathScale
+        val breathY = sin(animClock * 3.2f) * 0.0032f * breathScale
+
         val isKnife = wSet.meshStyle == WeaponMeshStyle.KNIFE
         val xOff = (if (isKnife) 0.24f else 0.21f) * (1f - ads) - meleeSwing * 0.26f - sprint * 0.08f
-        val yOff = -0.22f * (1f - ads * 0.42f) - reloadWave * 0.09f - throwDip * 0.14f - switchDip * 0.22f - landDip
+        val yOff = -0.22f * (1f - ads * 0.45f) - reloadWave * 0.09f - throwDip * 0.14f - switchDip * 0.22f - landDip
         val zOff = -0.44f + ads * 0.08f + p.recoilPitch * 0.012f - meleeSwing * 0.22f
         val bobX = sin(p.walkPhase) * 0.015f * (1f - ads * 0.72f)
         val bobY = abs(cos(p.walkPhase)) * 0.014f * (1f - ads * 0.72f)
         val sprintRoll = sprint * -28f + (if (wSet.meshStyle == WeaponMeshStyle.REVOLVER && reloadProgress > 0f) reloadWave * 28f else 0f)
+        val swayRoll = sprintRoll + vmSwayX * 165f
         val reloadPitch = (if (p.isReloading) -22f * reloadWave else p.recoilPitch * 2.2f) + meleeSwing * 46f + switchDip * 28f
         val yaw = 180f + sprint * 28f + meleeSwing * 38f
 
-        val wx = xOff + bobX
-        val wy = yOff - bobY
+        val wx = xOff + bobX + vmSwayX + breathX
+        val wy = yOff - bobY + vmSwayY + breathY
         val wz = zOff
         val boltKick = (p.fireAnimTimer / 0.14f).coerceIn(0f, 1f) * 0.055f
 
         drawWeaponSetWorld(
             set = wSet,
             x = wx, y = wy, z = wz,
-            yawDeg = yaw, pitchDeg = -reloadPitch, rollDeg = sprintRoll,
+            yawDeg = yaw, pitchDeg = -reloadPitch, rollDeg = swayRoll,
             boltKick = boltKick,
             boltCycleProgress = boltCycleProg,
             reloadProgress = reloadProgress,
@@ -943,8 +1095,8 @@ class FrontlineGLRenderer(
             else -> -0.09f * reloadWave
         }
         val pumpFollowZ = if (wSet.isPumpSlide) sin(boltCycleProg * Math.PI.toFloat()) * 0.08f else 0f
-        drawMesh(armSet.rightArm, wx + 0.04f, wy - 0.07f, wz + 0.11f, yawDeg = yaw - 172f, pitchDeg = reloadPitch * 0.6f, rollDeg = sprintRoll * 0.4f)
-        drawMesh(armSet.leftArm, wx - 0.11f * (1f - ads * 0.5f) + leftMagReachX, wy - 0.06f + leftMagReachY, wz - 0.10f + pumpFollowZ, yawDeg = yaw - 188f, pitchDeg = reloadPitch * 0.4f)
+        drawMesh(armSet.rightArm, wx + 0.04f, wy - 0.07f, wz + 0.11f, yawDeg = yaw - 172f, pitchDeg = reloadPitch * 0.6f, rollDeg = swayRoll * 0.4f)
+        drawMesh(armSet.leftArm, wx - 0.11f * (1f - ads * 0.5f) + leftMagReachX, wy - 0.06f + leftMagReachY, wz - 0.10f + pumpFollowZ, yawDeg = yaw - 188f, pitchDeg = reloadPitch * 0.4f, rollDeg = swayRoll * 0.25f)
 
         // First-person Muzzle Flash starburst on shot
         if (p.fireAnimTimer > 0.08f) {
@@ -1200,7 +1352,7 @@ class FrontlineGLRenderer(
         tintBoost: Float = 1.0f
     ) {
         val wSet = getOrBuildWeapon(weaponId, finish, optic)
-        val pose = SoldierAnimator.computePose(
+        SoldierAnimator.computePoseInto(
             pitchDeg = pitchDeg,
             walkPhase = walkPhase,
             speedRatio = speedRatio,
@@ -1222,9 +1374,10 @@ class FrontlineGLRenderer(
             alive = alive,
             deathAnimTimer = deathAnimTimer,
             deathRollDir = deathRollDir,
-            weaponStyle = wSet.meshStyle
+            weaponStyle = wSet.meshStyle,
+            out = soldierPose
         )
-        SoldierAnimator.buildSkeletonMatrices(x, y, z, yawDeg, pose, boneMatrices)
+        SoldierAnimator.buildSkeletonMatrices(x, y, z, yawDeg, soldierPose, boneMatrices)
 
         drawMeshMatrix(set.pelvis, boneMatrices.pelvis, tintBoost, tintBoost, tintBoost)
         drawMeshMatrix(set.chest, boneMatrices.chest, tintBoost, tintBoost, tintBoost)
@@ -1306,16 +1459,17 @@ class FrontlineGLRenderer(
         helmetStyle: Int,
         facePaint: Int,
         backpackStyle: Int,
-        highDetail: Boolean
+        highDetail: Boolean,
+        combatClass: com.example.game.core.CombatClass = com.example.game.core.CombatClass.ASSAULT
     ): LowPolyModels.SoldierModelSet {
         val lodTag = if (highDetail) "hi" else "lo"
-        val key = "${faction.id}_${uniformStyle}_${helmetStyle}_${facePaint}_${backpackStyle}_$lodTag"
+        val key = "${faction.id}_${combatClass.id}_${uniformStyle}_${helmetStyle}_${facePaint}_${backpackStyle}_$lodTag"
         soldierMeshCache[key]?.let { return it }
-        if (soldierMeshCache.size >= 16) {
+        if (soldierMeshCache.size >= 24) {
             val oldest = soldierMeshCache.keys.first()
             soldierMeshCache.remove(oldest)?.dispose()
         }
-        return LowPolyModels.buildSoldierSet(faction, uniformStyle, helmetStyle, facePaint, backpackStyle, highDetail)
+        return LowPolyModels.buildSoldierSet(faction, uniformStyle, helmetStyle, facePaint, backpackStyle, highDetail, combatClass)
             .also { soldierMeshCache[key] = it }
     }
 
@@ -1341,14 +1495,36 @@ class FrontlineGLRenderer(
             .also { weaponMeshCache[key] = it }
     }
 
-    private fun getOrBuildVehicle(spec: com.example.game.vehicles.VehicleSpec, paint: VehiclePaint): LowPolyModels.VehicleModelSet {
-        val key = "${spec.id}_${paint.id}"
+    private fun getOrBuildVehicle(
+        spec: com.example.game.vehicles.VehicleSpec,
+        paint: VehiclePaint,
+        wearLevel: Float = 0.30f,
+        exteriorKitIndex: Int = 0
+    ): LowPolyModels.VehicleModelSet {
+        val wearBucket = (wearLevel.coerceIn(0f, 1f) * 4f).roundToInt()
+        val kit = exteriorKitIndex.coerceIn(0, 2)
+        val key = vehicleCacheKey(spec.id, paint.id, wearLevel, exteriorKitIndex)
         vehicleMeshCache[key]?.let { return it }
         if (vehicleMeshCache.size >= 10) {
             val oldest = vehicleMeshCache.keys.first()
             vehicleMeshCache.remove(oldest)?.dispose()
         }
-        return LowPolyModels.buildVehicleSet(spec, paint.r, paint.g, paint.b)
+        return LowPolyModels.buildVehicleSet(spec, paint.r, paint.g, paint.b, wearBucket / 4f, kit)
             .also { vehicleMeshCache[key] = it }
+    }
+
+    companion object {
+        private const val FIXED_SIM_DT = 1f / 60f
+
+        internal fun vehicleCacheKey(
+            specId: String,
+            paintId: String,
+            wearLevel: Float,
+            exteriorKitIndex: Int
+        ): String {
+            val wearBucket = (wearLevel.coerceIn(0f, 1f) * 4f).roundToInt()
+            val kit = exteriorKitIndex.coerceIn(0, 2)
+            return "${specId}_${paintId}_w${wearBucket}_k${kit}"
+        }
     }
 }

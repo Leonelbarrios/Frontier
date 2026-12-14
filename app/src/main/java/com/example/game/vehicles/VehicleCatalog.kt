@@ -56,7 +56,10 @@ data class VehicleSpec(
     val width: Float,
     val height: Float,
     val hasTurret: Boolean,
-    val unlockCost: Int = 0
+    val unlockCost: Int = 0,
+    val armorRear: Float = (armorSide * 0.50f).coerceIn(0.05f, 0.90f),
+    val armorTop: Float = (armorSide * 0.42f).coerceIn(0.05f, 0.90f),
+    val armorTurret: Float = if (hasTurret) (armorFront * 0.94f).coerceIn(0.05f, 0.95f) else armorSide
 )
 
 /**

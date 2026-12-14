@@ -2,12 +2,18 @@ package com.example.game.core
 
 import com.example.game.audio.SoundCue
 import com.example.game.audio.SoundEngine
+import com.example.game.core.systems.ArmorHitResult
+import com.example.game.core.systems.BallisticsSystem
+import com.example.game.core.systems.CombatDamageSystem
+import com.example.game.core.systems.VehiclePhysicsSystem
 import com.example.game.save.GameSettings
 import com.example.game.vehicles.VehicleCatalog
 import com.example.game.vehicles.VehicleSpec
+import com.example.game.weapons.EffectiveWeaponStats
 import com.example.game.weapons.OpticType
 import com.example.game.weapons.WeaponCatalog
 import com.example.game.weapons.WeaponCategory
+import com.example.game.weapons.WeaponFinish
 import com.example.game.weapons.WeaponSpec
 import com.example.game.world.BuildingArchStyle
 import com.example.game.world.CampaignMission
@@ -86,10 +92,16 @@ data class SoldierEntity(
     var assists: Int = 0,
     var revives: Int = 0,
     var captures: Int = 0,
+    var vehiclesDestroyed: Int = 0,
     var score: Int = 0,
     var aiTargetPos: Vec3 = Vec3(),
     var aiThinkTimer: Float = 0f,
     var aiTargetEnemyId: Int = -1,
+    var aiTargetVehicleId: Int = -1,
+    val aiLastKnownEnemyPos: Vec3 = Vec3(),
+    var aiLastKnownEnemyTimer: Float = 0f,
+    var lastHitAttackerId: Int = -1,
+    var lastHitTimerSec: Float = 0f,
     var uniformStyle: Int = 0,
     var helmetStyle: Int = 0,
     var facePaint: Int = 0,
@@ -109,7 +121,9 @@ data class SoldierEntity(
     var fireAnimTimer: Float = 0f,
     var meleeAnimTimer: Float = 0f,
     var throwAnimTimer: Float = 0f,
-    var reviveAnimTimer: Float = 0f
+    var reviveAnimTimer: Float = 0f,
+    var primarySpecIds: Set<String> = emptySet(),
+    var secondarySpecIds: Set<String> = emptySet()
 ) {
     fun currentWeaponId(): String = when (activeSlot) {
         0 -> primaryWeaponId
@@ -119,6 +133,15 @@ data class SoldierEntity(
     }
 
     fun currentWeapon(): WeaponSpec = WeaponCatalog.byId(currentWeaponId())
+
+    fun currentSpecIds(): Set<String> = when (activeSlot) {
+        0 -> primarySpecIds
+        1 -> secondarySpecIds
+        else -> emptySet()
+    }
+
+    fun currentEffectiveWeapon(): EffectiveWeaponStats =
+        WeaponCatalog.computeEffectiveStats(currentWeapon(), currentSpecIds())
 }
 
 data class VehicleEntity(
@@ -164,7 +187,10 @@ data class ProjectileEntity(
     var lifeSec: Float = 2.0f,
     var isExplosive: Boolean = false,
     var isHeadshotCapable: Boolean = true,
-    var weaponId: String = "stg_44"
+    var weaponId: String = "stg_44",
+    var remainingPenetration: Float = 0f,
+    var lastPenetratedStructureId: String? = null,
+    var lastPenetratedBoxIndex: Int = -1
 )
 
 enum class ParticleKind {
@@ -259,6 +285,13 @@ data class CraterState(
     val radius: Float
 )
 
+data class SmokeCloudState(
+    val position: Vec3,
+    val radius: Float = 7.5f,
+    var lifeSec: Float = 14f,
+    var puffTimer: Float = 0f
+)
+
 data class KillFeedEntry(
     val killerName: String,
     val weaponName: String,
@@ -290,11 +323,18 @@ data class PlayerInputState(
     var meleePressed: Boolean = false,
     var switchWeaponPressed: Boolean = false,
     var switchSeatPressed: Boolean = false,
+    var pingPressed: Boolean = false,
     var leanDir: Float = 0f,
     // Vehicle / Plane overrides
     var throttle: Float = 0f,
     var pitchInput: Float = 0f,
     var rollInput: Float = 0f
+)
+
+data class VehicleCustomizationConfig(
+    val paintId: String = "olive",
+    val wearLevel: Float = 0.30f,
+    val exteriorKitIndex: Int = 0
 )
 
 data class MatchConfig(
@@ -310,10 +350,40 @@ data class MatchConfig(
     val playerPrimaryId: String = "stg_44",
     val playerSecondaryId: String = "m1911",
     val playerOptic: OpticType = OpticType.IRON_SIGHTS,
+    val playerWeaponFinish: WeaponFinish = WeaponFinish.FACTORY_BLUED,
+    val weaponSpecializations: Map<String, Set<String>> = emptyMap(),
+    val vehicleCustomizations: Map<String, VehicleCustomizationConfig> = emptyMap(),
     val campaignMission: CampaignMission? = null,
     val operationTitle: String? = null,
     val operationDay: Int = 1,
-    val operationCarryTickets: Int = 0
+    val operationCarryTickets: Int = 0,
+    val isTrainingRange: Boolean = false
+)
+
+data class HudSquadMember(
+    val id: Int,
+    val name: String,
+    val alive: Boolean,
+    val isDowned: Boolean
+)
+
+data class HudMinimapBlip(
+    val team: Int,
+    val x: Float,
+    val z: Float,
+    val spottedTimer: Float
+)
+
+data class HudScoreboardRow(
+    val name: String,
+    val team: Int,
+    val isPlayer: Boolean,
+    val kills: Int,
+    val deaths: Int,
+    val assists: Int,
+    val captures: Int,
+    val score: Int,
+    val alive: Boolean
 )
 
 data class HudSnapshot(
@@ -358,12 +428,32 @@ data class HudSnapshot(
     val matchEnded: Boolean = false,
     val winnerTeam: Int = -1,
     val ringRadius: Float = 200f,
-    val squadMembers: List<SoldierEntity> = emptyList(),
-    val allSoldiersForMinimap: List<SoldierEntity> = emptyList(),
+    val squadMembers: List<HudSquadMember> = emptyList(),
+    val allSoldiersForMinimap: List<HudMinimapBlip> = emptyList(),
     val playerPos: Vec3 = Vec3(),
     val mapHalfSize: Float = 110f,
     val radioAlertEs: String? = null,
-    val radioAlertEn: String? = null
+    val radioAlertEn: String? = null,
+    val hitmarkerHeadshot: Boolean = false,
+    val hitmarkerArmor: Boolean = false,
+    val gadgetCharges: Int = 2,
+    val activeSlot: Int = 0,
+    val activeObjectiveCode: String? = null,
+    val activeObjectiveProgress: Float = 0f,
+    val activeObjectiveOwner: Int = -1,
+    val vehicleEngineDamaged: Boolean = false,
+    val vehicleTrackDamaged: Boolean = false,
+    val vehicleTurretDamaged: Boolean = false,
+    val vehicleOnFire: Boolean = false,
+    val playerVehiclesDestroyed: Int = 0,
+    val mode: GameMode = GameMode.CONQUEST,
+    val scoreboard: List<HudScoreboardRow> = emptyList(),
+    val isBipodMounted: Boolean = false,
+    val leanAmount: Float = 0f,
+    val vehicleSpeedKmh: Int = 0,
+    val vehicleAltitudeM: Int = 0,
+    val playerKillstreak: Int = 0,
+    val bestKillstreak: Int = 0
 )
 
 class GameSimulation(
@@ -381,6 +471,7 @@ class GameSimulation(
     val fortifications = mutableListOf<FortificationState>()
     val supplyDrops = mutableListOf<SupplyDropState>()
     val craters = mutableListOf<CraterState>()
+    val smokeClouds = mutableListOf<SmokeCloudState>()
     val treePositions = mutableListOf<Vec3>()
     val mapProps = mutableListOf<MapPropInstance>()
     val killFeed = mutableListOf<KillFeedEntry>()
@@ -391,6 +482,7 @@ class GameSimulation(
     var squadPoints = 400
     var currentSquadOrder = SquadOrder.ATTACK
     var activeSectorIndex = 0
+    var activeFrontlineIdx = 0
     var fireRingRadius = map.mapHalfSize * 1.15f
     var matchEnded = false
     @Volatile var isPaused: Boolean = false
@@ -398,15 +490,27 @@ class GameSimulation(
 
     var hitmarkerTimer = 0f
     var hitmarkerKill = false
+    var hitmarkerHeadshot = false
+    var hitmarkerArmor = false
     var damageFlashTimer = 0f
     var radioAlertEs: String? = null
     var radioAlertEn: String? = null
     var radioAlertTimer = 0f
+    var playerKillstreak = 0
+    var bestPlayerKillstreak = 0
+    private var multiKillCount = 0
+    private var multiKillTimerSec = 0f
 
     private var nextDropId = 1
     private var nextVehicleId = 100
+    private var fortResupplyTimer = 0f
     private val aiController = BotAiController()
+    private val ballisticsSystem = BallisticsSystem()
     val input = PlayerInputState()
+
+    // Pre-allocated scratch vectors for single-threaded simulation step hot loops
+    private val tmpVecA = Vec3()
+    private val tmpVecB = Vec3()
 
     val player: SoldierEntity get() = soldiers.first { it.isPlayer }
 
@@ -416,17 +520,38 @@ class GameSimulation(
 
     private fun buildWorldFromMap() {
         // 1. Objectives
+        val midIdx = (map.objectives.size / 2).coerceAtLeast(0)
+        if (config.mode == GameMode.FRONTLINES) {
+            activeFrontlineIdx = midIdx
+        }
         map.objectives.forEachIndexed { idx, bp ->
             val groundY = map.terrainHeightAt(bp.position.x, bp.position.z).coerceAtLeast(map.waterLevel + 0.3f)
-            val active = config.mode != GameMode.BREAKTHROUGH || idx <= 1
+            val active = when (config.mode) {
+                GameMode.BREAKTHROUGH -> idx <= 1
+                GameMode.FRONTLINES -> idx == midIdx
+                else -> true
+            }
+            val owner = when (config.mode) {
+                GameMode.BREAKTHROUGH -> 1
+                GameMode.FRONTLINES -> when {
+                    idx < midIdx -> 0
+                    idx > midIdx -> 1
+                    else -> -1
+                }
+                else -> -1
+            }
             objectives += ObjectiveState(
                 code = bp.code,
                 nameEs = bp.nameEs,
                 nameEn = bp.nameEn,
                 position = Vec3(bp.position.x, groundY, bp.position.z),
                 radius = bp.radius,
-                ownerTeam = if (config.mode == GameMode.BREAKTHROUGH) 1 else -1,
-                captureProgress = if (config.mode == GameMode.BREAKTHROUGH) -1f else 0f,
+                ownerTeam = owner,
+                captureProgress = when (owner) {
+                    0 -> 1f
+                    1 -> -1f
+                    else -> 0f
+                },
                 activeInSector = active
             )
         }
@@ -525,6 +650,10 @@ class GameSimulation(
 
         val pPrimary = WeaponCatalog.byId(config.playerPrimaryId)
         val pSec = WeaponCatalog.byId(config.playerSecondaryId)
+        val pPrimarySpecs = WeaponCatalog.validateSpecializations(config.weaponSpecializations[pPrimary.id] ?: emptySet())
+        val pSecSpecs = WeaponCatalog.validateSpecializations(config.weaponSpecializations[pSec.id] ?: emptySet())
+        val effPrimary = WeaponCatalog.computeEffectiveStats(pPrimary, pPrimarySpecs)
+        val effSec = WeaponCatalog.computeEffectiveStats(pSec, pSecSpecs)
         val startY = spawnAltitudeFor(map.alliesSpawn.x, map.alliesSpawn.z)
         soldiers += SoldierEntity(
             id = 1,
@@ -538,12 +667,14 @@ class GameSimulation(
             primaryWeaponId = pPrimary.id,
             secondaryWeaponId = pSec.id,
             position = Vec3(map.alliesSpawn.x, startY, map.alliesSpawn.z),
-            magAmmo = pPrimary.magSize,
-            reserveAmmo = pPrimary.magSize * pPrimary.reserveMags,
-            secondaryMag = pSec.magSize,
-            secondaryReserve = pSec.magSize * pSec.reserveMags,
+            magAmmo = effPrimary.magSize,
+            reserveAmmo = effPrimary.magSize * pPrimary.reserveMags,
+            secondaryMag = effSec.magSize,
+            secondaryReserve = effSec.magSize * pSec.reserveMags,
             grenades = if (config.playerRole == CombatRole.GRENADIER) 3 else 2,
-            isParachuting = config.mode == GameMode.AIRBORNE
+            isParachuting = config.mode == GameMode.AIRBORNE,
+            primarySpecIds = pPrimarySpecs,
+            secondarySpecIds = pSecSpecs
         )
 
         val alliedClasses = listOf(CombatClass.MEDIC, CombatClass.SUPPORT, CombatClass.RECON, CombatClass.ASSAULT)
@@ -610,6 +741,12 @@ class GameSimulation(
             alliesTickets = soldiers.count { it.team == 0 }
             axisTickets = soldiers.count { it.team == 1 }
         }
+        if (config.operationTitle != null) {
+            val bonusTxt = if (config.operationCarryTickets >= 0) "+${config.operationCarryTickets}" else "${config.operationCarryTickets}"
+            radioAlertEs = "DÍA ${config.operationDay} · ${config.operationTitle} ($bonusTxt tickets)"
+            radioAlertEn = "DAY ${config.operationDay} · ${config.operationTitle} ($bonusTxt tickets)"
+            radioAlertTimer = 5f
+        }
     }
 
     private fun spawnAltitudeFor(x: Float, z: Float): Float {
@@ -630,11 +767,31 @@ class GameSimulation(
                 radioAlertEs = null; radioAlertEn = null
             }
         }
+        if (multiKillTimerSec > 0f) {
+            multiKillTimerSec -= dt
+            if (multiKillTimerSec <= 0f) multiKillCount = 0
+        }
 
         // Shrinking ring for Final Stand & Survival
         if (config.mode == GameMode.FINAL_STAND || config.mode == GameMode.SURVIVAL) {
             fireRingRadius = (fireRingRadius - dt * 0.45f).coerceAtLeast(18f)
+            alliesTickets = soldiers.count { it.team == 0 && (it.alive || it.isDowned) }
+            axisTickets = soldiers.count { it.team == 1 && (it.alive || it.isDowned) }
         }
+
+        // Firing Range training support: keep player supplied & protected
+        if (config.isTrainingRange) {
+            val p = player
+            if (p.hp < p.maxHp) p.hp = (p.hp + 35f * dt).coerceAtMost(p.maxHp)
+            val effW = p.currentEffectiveWeapon()
+            if (p.reserveAmmo < effW.magSize * 2) p.reserveAmmo = effW.magSize * 5
+            if (p.grenades < 2) p.grenades = 2
+            if (p.smokeGrenades < 2) p.smokeGrenades = 2
+            if (p.gadgetCharges < 2) p.gadgetCharges = 2
+        }
+
+        // Update active smoke screens
+        updateSmokeClouds(dt)
 
         // Update player input & actions
         updatePlayer(dt)
@@ -642,7 +799,12 @@ class GameSimulation(
         // Update AI soldiers
         for (s in soldiers) {
             if (!s.isPlayer) {
-                aiController.updateBot(this, s, dt)
+                if (config.isTrainingRange && s.team == 1) {
+                    // Range targets stay at posts so player can practice recoil/scopes safely
+                    s.aiThinkTimer = 1f
+                } else {
+                    aiController.updateBot(this, s, dt)
+                }
             }
             updateSoldierPhysicsAndTimers(s, dt)
         }
@@ -656,8 +818,9 @@ class GameSimulation(
         // Update particles
         updateParticles(dt)
 
-        // Update supply drops
+        // Update supply drops & active fortifications
         updateSupplyDrops(dt)
+        updateFortifications(dt)
 
         // Update objective captures & ticket bleed
         updateObjectivesAndTickets(dt)
@@ -707,9 +870,10 @@ class GameSimulation(
         if (input.proneToggled) {
             p.stance = if (p.stance == SoldierStance.PRONE) SoldierStance.STANDING else SoldierStance.PRONE
         }
-        p.leanAmount = input.leanDir
         p.isAds = input.adsHeld && !input.sprintHeld
         p.isSprinting = input.sprintHeld && input.moveY > 0.2f && !p.isAds
+        if (p.isSprinting) input.leanDir = 0f
+        p.leanAmount += (input.leanDir.coerceIn(-1f, 1f) - p.leanAmount) * min(1f, dt * 14f)
 
         if (input.switchWeaponPressed) {
             p.activeSlot = (p.activeSlot + 1) % 3
@@ -726,7 +890,8 @@ class GameSimulation(
         val moveVecX = fwdX * input.moveY + rightX * input.moveX
         val moveVecZ = fwdZ * input.moveY + rightZ * input.moveX
 
-        val baseSpeed = 5.4f * p.combatClass.speedMult * p.stance.speedScale * (if (p.isSprinting) 1.48f else 1f) * (if (p.isAds) 0.72f else 1f)
+        val effMoveMult = p.currentEffectiveWeapon().moveSpeedMult
+        val baseSpeed = 5.4f * p.combatClass.speedMult * p.stance.speedScale * effMoveMult * (if (p.isSprinting) 1.48f else 1f) * (if (p.isAds) 0.72f else 1f)
         val targetVx = moveVecX * baseSpeed
         val targetVz = moveVecZ * baseSpeed
         p.velocity.x += (targetVx - p.velocity.x) * min(1f, dt * 11f)
@@ -816,13 +981,17 @@ class GameSimulation(
         if (input.reloadPressed) {
             startReload(p)
         }
+        if (input.pingPressed) {
+            spotForwardTarget()
+        }
 
         // Aim Assist & Optional Auto-Fire
         var autoFireTriggered = false
         if (settings.aimAssistEnabled || settings.autoFireEnabled) {
             val wSpec = p.currentWeapon()
             val maxRange = (wSpec.effectiveRangeM * 1.15f).coerceAtLeast(18f)
-            val eye = Vec3(p.position.x, p.position.y + p.stance.eyeHeight, p.position.z)
+            val eye = tmpVecA.apply { set(p.position.x, p.position.y + p.stance.eyeHeight, p.position.z) }
+            val enemyAim = tmpVecB
             var bestAngle = Float.MAX_VALUE
             var bestYawDiff = 0f
             var bestPitchDiff = 0f
@@ -840,11 +1009,14 @@ class GameSimulation(
                 val yDiff = ((tYaw - p.yawDeg + 540f) % 360f) - 180f
                 val pDiff = tPitch - p.pitchDeg
                 val ang = sqrt(yDiff * yDiff + pDiff * pDiff)
-                if (ang < 6.0f && ang < bestAngle && hasClearLineOfSight(eye, Vec3(enemy.position.x, enemy.position.y + enemy.stance.eyeHeight * 0.85f, enemy.position.z))) {
-                    bestAngle = ang
-                    bestYawDiff = yDiff
-                    bestPitchDiff = pDiff
-                    bestDist = dist
+                if (ang < 6.0f && ang < bestAngle) {
+                    enemyAim.set(enemy.position.x, enemy.position.y + enemy.stance.eyeHeight * 0.85f, enemy.position.z)
+                    if (hasClearLineOfSight(eye, enemyAim)) {
+                        bestAngle = ang
+                        bestYawDiff = yDiff
+                        bestPitchDiff = pDiff
+                        bestDist = dist
+                    }
                 }
             }
             if (bestAngle < 5.5f && settings.aimAssistEnabled && p.isAds) {
@@ -877,6 +1049,7 @@ class GameSimulation(
         meleePressed = false
         switchWeaponPressed = false
         switchSeatPressed = false
+        pingPressed = false
     }
 
     private fun controlVehicleWithPlayer(v: VehicleEntity, p: SoldierEntity, dt: Float) {
@@ -905,16 +1078,11 @@ class GameSimulation(
             p.yawDeg = v.yawDeg
             p.pitchDeg = v.pitchDeg
 
-            if (input.firing && v.secondaryCooldown <= 0f) {
-                v.secondaryCooldown = 60f / spec.secondaryRpm.coerceAtLeast(60)
-                val muzzle = v.position + v.velocity.normalized() * 3.5f
-                spawnProjectile(p.id, p.team, muzzle, v.velocity.normalized() * 190f, spec.mainDamage.coerceAtMost(34f), 1.5f, 0.2f, false, spec.id)
-                soundEngine.play(SoundCue.LMG_SHOT)
+            if (input.firing) {
+                firePlaneGuns(v, p)
             }
-            if (input.grenadePressed && v.ammo > 0) {
-                v.ammo--
-                spawnProjectile(p.id, p.team, v.position + Vec3(0f, -1.5f, 0f), Vec3(v.velocity.x * 0.6f, -6f, v.velocity.z * 0.6f), spec.mainDamage, spec.splashRadius, 1.4f, true, spec.id)
-                soundEngine.play(SoundCue.EXPLOSION)
+            if (input.grenadePressed) {
+                dropPlaneBomb(v, p)
             }
         } else {
             // Ground Tank / Transport / Boat / Stationary
@@ -930,35 +1098,111 @@ class GameSimulation(
                 v.velocity.z = cos(yr) * speed
                 v.suspensionBounce = (v.suspensionBounce + input.moveY * dt * 1.4f).coerceIn(-1f, 1f)
             }
-            v.turretYawDeg = p.yawDeg
+            val turretRate = if (v.turretDamaged) 95f else 720f
+            val targetYawDiff = ((p.yawDeg - v.turretYawDeg + 540f) % 360f) - 180f
+            if (v.turretDamaged) {
+                val maxStep = turretRate * dt
+                val clampedDiff = targetYawDiff.coerceIn(-maxStep, maxStep)
+                v.turretYawDeg = (v.turretYawDeg + clampedDiff + 360f) % 360f
+            } else {
+                v.turretYawDeg = p.yawDeg
+            }
             v.barrelPitchDeg = p.pitchDeg.coerceIn(-12f, 32f)
 
             if (input.firing) {
-                if (spec.category.isTank() || spec.id == "at_pak40") {
-                    if (v.reloadTimer <= 0f && v.ammo > 0) {
-                        v.ammo--
-                        v.reloadTimer = spec.reloadSec
-                        v.cannonRecoil = 1.0f
-                        v.suspensionBounce = -1.0f
-                        val yr = Math.toRadians(v.turretYawDeg.toDouble()).toFloat()
-                        val pr = Math.toRadians(v.barrelPitchDeg.toDouble()).toFloat()
-                        val dir = Vec3(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
-                        val muzzle = v.position + Vec3(0f, spec.height * 0.72f, 0f) + dir * (spec.length * 0.68f)
-                        spawnProjectile(p.id, p.team, muzzle, dir * 135f, spec.mainDamage, spec.splashRadius, 0.45f, true, spec.id)
-                        soundEngine.play(SoundCue.TANK_CANNON)
-                        spawnMuzzleFlash(muzzle, scale = 0.85f)
-                        spawnExplosionParticles(muzzle, 5, 0.75f, 0.72f, 0.68f)
-                    }
-                } else if (v.secondaryCooldown <= 0f) {
-                    v.secondaryCooldown = 60f / spec.secondaryRpm.coerceAtLeast(120)
-                    val yr = Math.toRadians(p.yawDeg.toDouble()).toFloat()
-                    val pr = Math.toRadians(p.pitchDeg.toDouble()).toFloat()
-                    val dir = Vec3(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
-                    val muzzle = v.position + Vec3(0f, spec.height * 0.85f, 0f) + dir * 2.2f
-                    spawnProjectile(p.id, p.team, muzzle, dir * 150f, spec.mainDamage, spec.splashRadius, 0.4f, false, spec.id)
-                    soundEngine.play(SoundCue.LMG_SHOT)
-                }
+                fireVehicleWeapon(v, p)
             }
+        }
+    }
+
+    internal fun firePlaneGuns(v: VehicleEntity, gunner: SoldierEntity): Boolean {
+        val spec = v.spec
+        if (!v.alive || !spec.category.isPlane() || v.secondaryCooldown > 0f) return false
+        v.secondaryCooldown = 60f / spec.secondaryRpm.coerceAtLeast(180)
+        val yr = Math.toRadians(v.yawDeg.toDouble()).toFloat()
+        val pr = Math.toRadians(v.pitchDeg.toDouble()).toFloat()
+        val cosPr = cos(pr)
+        val dirX = sin(yr) * cosPr
+        val dirY = sin(pr)
+        val dirZ = cos(yr) * cosPr
+        tmpVecA.set(v.position.x + dirX * 3.6f, v.position.y + dirY * 3.6f, v.position.z + dirZ * 3.6f)
+        tmpVecB.set(dirX * 195f, dirY * 195f, dirZ * 195f)
+        spawnProjectile(gunner.id, gunner.team, tmpVecA, tmpVecB, spec.mainDamage.coerceAtMost(34f), 1.5f, 0.18f, false, spec.id)
+        soundEngine.play(SoundCue.LMG_SHOT, distanceMeters = v.position.distTo(player.position))
+        spawnMuzzleFlash(tmpVecA, scale = 0.45f)
+        return true
+    }
+
+    internal fun dropPlaneBomb(v: VehicleEntity, gunner: SoldierEntity): Boolean {
+        val spec = v.spec
+        if (!v.alive || !spec.category.isPlane() || v.ammo <= 0 || v.reloadTimer > 0f) return false
+        v.ammo--
+        v.reloadTimer = 3.6f
+        tmpVecA.set(v.position.x, v.position.y - 1.5f, v.position.z)
+        tmpVecB.set(v.velocity.x * 0.6f, -6f, v.velocity.z * 0.6f)
+        spawnProjectile(gunner.id, gunner.team, tmpVecA, tmpVecB, spec.mainDamage, spec.splashRadius, 1.4f, true, spec.id)
+        soundEngine.play(SoundCue.EXPLOSION, distanceMeters = v.position.distTo(player.position))
+        return true
+    }
+
+    internal fun fireVehicleWeapon(v: VehicleEntity, gunner: SoldierEntity): Boolean {
+        val spec = v.spec
+        if (!v.alive || spec.category.isPlane() || spec.mainDamage <= 0f || v.ammo <= 0) return false
+        val yr = Math.toRadians(v.turretYawDeg.toDouble()).toFloat()
+        val pr = Math.toRadians(v.barrelPitchDeg.toDouble()).toFloat()
+        val cosPr = cos(pr)
+        val dirX = sin(yr) * cosPr
+        val dirY = sin(pr)
+        val dirZ = cos(yr) * cosPr
+        val distToPlayer = v.position.distTo(player.position)
+
+        return if (spec.category.isTank() || spec.id == "at_pak40") {
+            if (v.reloadTimer > 0f) return false
+            v.ammo--
+            v.reloadTimer = spec.reloadSec
+            v.cannonRecoil = 1.0f
+            v.suspensionBounce = -1.0f
+            val muzzleLen = (spec.length * 0.68f).coerceAtLeast(1.8f)
+            tmpVecA.set(
+                v.position.x + dirX * muzzleLen,
+                v.position.y + spec.height * 0.72f + dirY * muzzleLen,
+                v.position.z + dirZ * muzzleLen
+            )
+            tmpVecB.set(dirX * 135f, dirY * 135f, dirZ * 135f)
+            spawnProjectile(gunner.id, gunner.team, tmpVecA, tmpVecB, spec.mainDamage, spec.splashRadius, 0.45f, true, spec.id)
+            soundEngine.play(SoundCue.TANK_CANNON, distanceMeters = distToPlayer)
+            spawnMuzzleFlash(tmpVecA, scale = 0.85f)
+            spawnExplosionParticles(tmpVecA, 5, 0.75f, 0.72f, 0.68f)
+            true
+        } else if (spec.id == "aa_flak38") {
+            if (v.secondaryCooldown > 0f) return false
+            v.ammo--
+            v.secondaryCooldown = spec.reloadSec.coerceAtLeast(0.35f)
+            v.cannonRecoil = 0.55f
+            tmpVecA.set(
+                v.position.x + dirX * 2.1f,
+                v.position.y + spec.height * 0.82f + dirY * 2.1f,
+                v.position.z + dirZ * 2.1f
+            )
+            tmpVecB.set(dirX * 165f, dirY * 165f, dirZ * 165f)
+            spawnProjectile(gunner.id, gunner.team, tmpVecA, tmpVecB, spec.mainDamage, spec.splashRadius, 0.25f, true, spec.id)
+            soundEngine.play(SoundCue.TANK_CANNON, distanceMeters = distToPlayer)
+            spawnMuzzleFlash(tmpVecA, scale = 0.58f)
+            true
+        } else {
+            if (v.secondaryCooldown > 0f) return false
+            v.ammo--
+            v.secondaryCooldown = 60f / spec.secondaryRpm.coerceAtLeast(120)
+            tmpVecA.set(
+                v.position.x + dirX * 2.2f,
+                v.position.y + spec.height * 0.85f + dirY * 2.2f,
+                v.position.z + dirZ * 2.2f
+            )
+            tmpVecB.set(dirX * 150f, dirY * 150f, dirZ * 150f)
+            spawnProjectile(gunner.id, gunner.team, tmpVecA, tmpVecB, spec.mainDamage, spec.splashRadius, 0.4f, false, spec.id)
+            soundEngine.play(SoundCue.LMG_SHOT, distanceMeters = distToPlayer)
+            spawnMuzzleFlash(tmpVecA, scale = 0.36f)
+            true
         }
     }
 
@@ -969,6 +1213,9 @@ class GameSimulation(
         s.isAds = false
         s.isSprinting = false
         s.isReloading = false
+        s.leanAmount = 0f
+        s.isBipodMounted = false
+        if (s.isPlayer) input.leanDir = 0f
         s.stance = SoldierStance.STANDING
         v.driverSeatSoldierIds.add(s.id)
         v.team = s.team
@@ -994,6 +1241,10 @@ class GameSimulation(
     private fun updateSoldierPhysicsAndTimers(s: SoldierEntity, dt: Float) {
         if (s.hitFlashTimer > 0f) s.hitFlashTimer = (s.hitFlashTimer - dt).coerceAtLeast(0f)
         if (s.spottedTimer > 0f) s.spottedTimer = (s.spottedTimer - dt).coerceAtLeast(0f)
+        if (s.lastHitTimerSec > 0f) {
+            s.lastHitTimerSec = (s.lastHitTimerSec - dt).coerceAtLeast(0f)
+            if (s.lastHitTimerSec <= 0f) s.lastHitAttackerId = -1
+        }
         if (s.suppression > 0f) s.suppression = (s.suppression - dt * 0.35f).coerceAtLeast(0f)
         if (s.fireCooldownSec > 0f) s.fireCooldownSec = (s.fireCooldownSec - dt).coerceAtLeast(0f)
         if (s.fireAnimTimer > 0f) s.fireAnimTimer = (s.fireAnimTimer - dt).coerceAtLeast(0f)
@@ -1003,7 +1254,8 @@ class GameSimulation(
         if (s.landAnimTimer > 0f) s.landAnimTimer = (s.landAnimTimer - dt).coerceAtLeast(0f)
         if (s.switchAnimTimer > 0f) s.switchAnimTimer = (s.switchAnimTimer - dt).coerceAtLeast(0f)
         if (s.boltCycleTimer > 0f) s.boltCycleTimer = (s.boltCycleTimer - dt).coerceAtLeast(0f)
-        s.adsBlend += ((if (s.isAds) 1f else 0f) - s.adsBlend) * min(1f, dt * 14f)
+        val adsRate = 14f * (0.22f / s.currentEffectiveWeapon().adsTimeSec).coerceIn(0.6f, 1.85f)
+        s.adsBlend += ((if (s.isAds) 1f else 0f) - s.adsBlend) * min(1f, dt * adsRate)
         s.sprintBlend += ((if (s.isSprinting) 1f else 0f) - s.sprintBlend) * min(1f, dt * 12f)
         val targetCrouch = when (s.stance) {
             SoldierStance.PRONE -> 1.0f
@@ -1110,6 +1362,34 @@ class GameSimulation(
             s.walkPhase += dt * horizSpeed * 1.58f
         }
 
+        // Bipod auto-mount for LMG/MMG and Sniper rifles when prone or braced behind fortifications/windows
+        val curWeaponCat = s.currentWeapon().category
+        val canUseBipod = curWeaponCat == WeaponCategory.LMG_MMG || curWeaponCat == WeaponCategory.SNIPER
+        if (canUseBipod && !s.isSprinting && s.jumpAirBlend < 0.2f && horizSpeed < 1.2f) {
+            var bracedCover = s.stance == SoldierStance.PRONE
+            if (!bracedCover && s.stance == SoldierStance.CROUCH) {
+                for (i in fortifications.indices) {
+                    val fort = fortifications[i]
+                    if (fort.isBuilt && fort.position.horizontalDistTo(s.position) <= 2.6f) {
+                        bracedCover = true
+                        break
+                    }
+                }
+                if (!bracedCover) {
+                    for (i in structures.indices) {
+                        val st = structures[i]
+                        if (!st.damaged && st.style.isEnterable() && InteriorWorldSystem.isInsideFootprint(st, s.position.x, s.position.z, 0.2f)) {
+                            bracedCover = true
+                            break
+                        }
+                    }
+                }
+            }
+            s.isBipodMounted = bracedCover
+        } else {
+            s.isBipodMounted = false
+        }
+
         // Passive health regen (capped at 75 HP unless healed by Medic)
         if (s.hp < 75f && s.hitFlashTimer <= 0f) {
             val regenRate = if (s.combatRole == CombatRole.GRENADIER) 4.2f else 2.2f
@@ -1179,6 +1459,8 @@ class GameSimulation(
                     v.velocity.set(sin(yr) * 26f, 0f, cos(yr) * 26f)
                     v.rollDeg = -18f
                     v.throttleFrac = 0.72f
+                    val minCruiseY = max(surfaceHeightAt(v.position.x, v.position.z), map.waterLevel) + 32f
+                    if (v.position.y < minCruiseY) v.position.y += (minCruiseY - v.position.y) * min(1f, dt * 1.8f)
                 }
                 v.position.x += v.velocity.x * dt
                 v.position.y += v.velocity.y * dt
@@ -1193,6 +1475,11 @@ class GameSimulation(
                     v.pitchDeg = max(0f, v.pitchDeg)
                     v.rollDeg *= 0.85f
                 }
+                if (settings.graphicsProfile.maxParticles > 36 && v.throttleFrac > 0.72f && altAGL > 10f && Random.nextFloat() < dt * 10f) {
+                    tmpVecA.set(v.position.x, v.position.y, v.position.z)
+                    tmpVecB.set(-v.velocity.x * 0.08f, 0.35f, -v.velocity.z * 0.08f)
+                    spawnParticle(ParticleKind.SMOKE_PLUME, tmpVecA, tmpVecB, 0.76f, 0.78f, 0.82f, 0.35f, 0.95f, 0f, -0.05f, 0.45f)
+                }
                 if (abs(v.position.x) > map.mapHalfSize + 35f || abs(v.position.z) > map.mapHalfSize + 35f) {
                     v.yawDeg = (v.yawDeg + 180f) % 360f
                     v.position.x = v.position.x.coerceIn(-map.mapHalfSize, map.mapHalfSize)
@@ -1203,7 +1490,11 @@ class GameSimulation(
                 val nz = (v.position.z + v.velocity.z * dt).coerceIn(-map.mapHalfSize + 6f, map.mapHalfSize - 6f)
                 v.position.x = nx
                 v.position.z = nz
-                val gy = surfaceHeightAt(nx, nz)
+                VehiclePhysicsSystem.resolveStructureCollisions(v, structures)
+                v.position.x = v.position.x.coerceIn(-map.mapHalfSize + 6f, map.mapHalfSize - 6f)
+                v.position.z = v.position.z.coerceIn(-map.mapHalfSize + 6f, map.mapHalfSize - 6f)
+
+                val gy = surfaceHeightAt(v.position.x, v.position.z, v.position.y)
                 v.position.y = if (v.spec.category.isNaval()) max(gy, map.waterLevel - 0.15f) else max(gy, map.waterLevel - 0.4f)
 
                 val vSpeed = sqrt(v.velocity.x * v.velocity.x + v.velocity.z * v.velocity.z)
@@ -1218,10 +1509,10 @@ class GameSimulation(
                     val leftX = cos(yr); val leftZ = -sin(yr)
                     val halfL = (v.spec.length * 0.4f).coerceAtLeast(1.0f)
                     val halfW = (v.spec.width * 0.4f).coerceAtLeast(0.8f)
-                    val frontY = surfaceHeightAt(nx + fwdX * halfL, nz + fwdZ * halfL)
-                    val backY = surfaceHeightAt(nx - fwdX * halfL, nz - fwdZ * halfL)
-                    val leftY = surfaceHeightAt(nx + leftX * halfW, nz + leftZ * halfW)
-                    val rightY = surfaceHeightAt(nx - leftX * halfW, nz - leftZ * halfW)
+                    val frontY = surfaceHeightAt(v.position.x + fwdX * halfL, v.position.z + fwdZ * halfL, v.position.y)
+                    val backY = surfaceHeightAt(v.position.x - fwdX * halfL, v.position.z - fwdZ * halfL, v.position.y)
+                    val leftY = surfaceHeightAt(v.position.x + leftX * halfW, v.position.z + leftZ * halfW, v.position.y)
+                    val rightY = surfaceHeightAt(v.position.x - leftX * halfW, v.position.z - leftZ * halfW, v.position.y)
                     val bouncePitch = v.suspensionBounce * 3.8f + (if (vSpeed > 1.5f) sin(v.wheelSpinDeg * 0.08f) * 0.9f else 0f)
                     val targetPitch = (Math.toDegrees(atan2((frontY - backY).toDouble(), (halfL * 2f).toDouble())).toFloat() + bouncePitch).coerceIn(-28f, 28f)
                     val targetRoll = Math.toDegrees(atan2((leftY - rightY).toDouble(), (halfW * 2f).toDouble())).toFloat().coerceIn(-24f, 24f)
@@ -1231,15 +1522,16 @@ class GameSimulation(
 
                     // Subtle exhaust puffs while engine drives vehicle
                     if (vSpeed > 2.2f && settings.graphicsProfile.maxParticles > 36 && Random.nextFloat() < dt * 8f) {
-                        val exhaustPos = Vec3(
+                        tmpVecA.set(
                             v.position.x - fwdX * (v.spec.length * 0.48f),
                             v.position.y + v.spec.height * 0.38f,
                             v.position.z - fwdZ * (v.spec.length * 0.48f)
                         )
+                        tmpVecB.set(-fwdX * 1.4f + (Random.nextFloat() - 0.5f) * 0.4f, 0.9f, -fwdZ * 1.4f + (Random.nextFloat() - 0.5f) * 0.4f)
                         spawnParticle(
                             ParticleKind.SMOKE_PLUME,
-                            exhaustPos,
-                            Vec3(-fwdX * 1.4f + (Random.nextFloat() - 0.5f) * 0.4f, 0.9f, -fwdZ * 1.4f + (Random.nextFloat() - 0.5f) * 0.4f),
+                            tmpVecA,
+                            tmpVecB,
                             0.42f, 0.44f, 0.46f, 0.22f, 0.58f, 0f, -0.15f, 0.48f
                         )
                     }
@@ -1250,11 +1542,19 @@ class GameSimulation(
                 v.velocity.z *= (1f - min(1f, dt * 4f))
             }
         }
+        VehiclePhysicsSystem.resolveVehicleCollisions(vehicles)
+        for (i in vehicles.indices) {
+            val v = vehicles[i]
+            if (v.alive && !v.spec.category.isPlane() && v.spec.maxSpeed > 0f) {
+                VehiclePhysicsSystem.resolveStructureCollisions(v, structures)
+            }
+        }
     }
 
     fun tryFireWeapon(s: SoldierEntity) {
         if (!s.alive || s.isDowned || s.isReloading || s.fireCooldownSec > 0f) return
-        val spec = s.currentWeapon()
+        val eff = s.currentEffectiveWeapon()
+        val spec = eff.base
 
         if (spec.category == WeaponCategory.MELEE) {
             performMelee(s)
@@ -1269,7 +1569,7 @@ class GameSimulation(
         }
 
         if (usesSecondary) s.secondaryMag-- else s.magAmmo--
-        s.fireCooldownSec = 60f / spec.rpm.coerceAtLeast(30)
+        s.fireCooldownSec = 60f / eff.rpm.coerceAtLeast(30)
         s.fireAnimTimer = 0.14f
         if (spec.meshStyle == com.example.game.weapons.WeaponMeshStyle.BOLT_SNIPER ||
             spec.meshStyle == com.example.game.weapons.WeaponMeshStyle.SHOTGUN_PUMP
@@ -1279,20 +1579,33 @@ class GameSimulation(
 
         val yr = Math.toRadians(s.yawDeg.toDouble()).toFloat()
         val pr = Math.toRadians(s.pitchDeg.toDouble()).toFloat()
-        val baseDir = Vec3(sin(yr) * cos(pr), sin(pr), cos(yr) * cos(pr))
-        val spreadDeg = if (s.isAds) spec.adsSpreadDeg else spec.hipSpreadDeg
-        val eyePos = Vec3(s.position.x, s.position.y + s.stance.eyeHeight, s.position.z)
+        val cosPr = cos(pr)
+        val baseDirX = sin(yr) * cosPr
+        val baseDirY = sin(pr)
+        val baseDirZ = cos(yr) * cosPr
+        val bipodSpreadMult = if (s.isBipodMounted) 0.42f else 1f
+        val spreadDeg = (if (s.isAds) eff.adsSpreadDeg else eff.hipSpreadDeg) * bipodSpreadMult
+        val rightX = -cos(yr); val rightZ = sin(yr)
+        val eyeX = s.position.x + rightX * (s.leanAmount * 0.42f)
+        val eyeY = s.position.y + s.stance.eyeHeight
+        val eyeZ = s.position.z + rightZ * (s.leanAmount * 0.42f)
 
         repeat(spec.pellets) {
             val sx = ((Random.nextFloat() - 0.5f) * spreadDeg * 0.01745f)
             val sy = ((Random.nextFloat() - 0.5f) * spreadDeg * 0.01745f)
-            val dir = Vec3(baseDir.x + sx, baseDir.y + sy, baseDir.z - sx * 0.5f).normalized()
+            var dx = baseDirX + sx
+            var dy = baseDirY + sy
+            var dz = baseDirZ - sx * 0.5f
+            val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-5f)
+            dx /= len; dy /= len; dz /= len
+            tmpVecA.set(eyeX + dx * 0.7f, eyeY + dy * 0.7f, eyeZ + dz * 0.7f)
+            tmpVecB.set(dx * spec.muzzleVelocity, dy * spec.muzzleVelocity, dz * spec.muzzleVelocity)
             spawnProjectile(
                 ownerId = s.id,
                 team = s.team,
-                pos = eyePos + dir * 0.7f,
-                vel = dir * spec.muzzleVelocity,
-                damage = spec.damage,
+                pos = tmpVecA,
+                vel = tmpVecB,
+                damage = eff.damage,
                 splashRadius = if (spec.category == WeaponCategory.EXPLOSIVE) 4.5f else 0f,
                 gravity = spec.bulletDrop,
                 isExplosive = spec.category == WeaponCategory.EXPLOSIVE,
@@ -1302,16 +1615,26 @@ class GameSimulation(
 
         // Muzzle flash & brass shell casing ejection for nearby units
         if (s.position.distTo(player.position) < 42f) {
-            val muzzleWorld = eyePos + baseDir * 0.85f - Vec3(0f, 0.12f, 0f)
             if (!s.isPlayer) {
-                spawnMuzzleFlash(muzzleWorld, scale = 0.42f)
+                tmpVecA.set(eyeX + baseDirX * 0.85f, eyeY + baseDirY * 0.85f - 0.12f, eyeZ + baseDirZ * 0.85f)
+                spawnMuzzleFlash(tmpVecA, scale = 0.42f)
             }
             if (spec.category != WeaponCategory.EXPLOSIVE && settings.graphicsProfile.maxParticles > 36) {
                 val rightX = -cos(yr); val rightZ = sin(yr)
+                tmpVecA.set(
+                    eyeX + baseDirX * 0.35f + rightX * 0.22f,
+                    eyeY + baseDirY * 0.35f - 0.15f,
+                    eyeZ + baseDirZ * 0.35f + rightZ * 0.22f
+                )
+                tmpVecB.set(
+                    rightX * 2.4f + (Random.nextFloat() - 0.5f) * 0.6f,
+                    1.8f + Random.nextFloat() * 0.8f,
+                    rightZ * 2.4f
+                )
                 spawnParticle(
                     ParticleKind.SHELL_CASING,
-                    eyePos + baseDir * 0.35f + Vec3(rightX * 0.22f, -0.15f, rightZ * 0.22f),
-                    Vec3(rightX * 2.4f + (Random.nextFloat() - 0.5f) * 0.6f, 1.8f + Random.nextFloat() * 0.8f, rightZ * 2.4f),
+                    tmpVecA,
+                    tmpVecB,
                     0.88f, 0.72f, 0.26f, 0.9f, 0.85f, 520f, 1.4f, 0.55f
                 )
             }
@@ -1319,11 +1642,13 @@ class GameSimulation(
 
         // Recoil
         val stanceRecoil = if (s.stance == SoldierStance.PRONE) 0.58f else if (s.stance == SoldierStance.CROUCH) 0.80f else 1f
-        s.recoilPitch += spec.verticalRecoil * stanceRecoil
-        s.recoilYaw += (Random.nextFloat() - 0.5f) * 2f * spec.horizontalRecoil * stanceRecoil
+        val bipodRecoilMult = if (s.isBipodMounted) 0.35f else 1f
+        val totalRecoilMult = stanceRecoil * bipodRecoilMult
+        s.recoilPitch += eff.verticalRecoil * totalRecoilMult
+        s.recoilYaw += (Random.nextFloat() - 0.5f) * 2f * eff.horizontalRecoil * totalRecoilMult
         if (s.isPlayer) {
-            s.pitchDeg = (s.pitchDeg + spec.verticalRecoil * 0.35f * stanceRecoil).coerceIn(-82f, 82f)
-            s.yawDeg = (s.yawDeg + (Random.nextFloat() - 0.5f) * spec.horizontalRecoil * 0.45f) % 360f
+            s.pitchDeg = (s.pitchDeg + eff.verticalRecoil * 0.35f * totalRecoilMult).coerceIn(-82f, 82f)
+            s.yawDeg = (s.yawDeg + (Random.nextFloat() - 0.5f) * eff.horizontalRecoil * 0.45f * bipodRecoilMult) % 360f
         }
 
         val distToPlayer = s.position.distTo(player.position)
@@ -1343,28 +1668,28 @@ class GameSimulation(
 
     fun startReload(s: SoldierEntity) {
         if (s.isReloading) return
-        val spec = s.currentWeapon()
-        if (spec.category == WeaponCategory.MELEE) return
+        val eff = s.currentEffectiveWeapon()
+        if (eff.base.category == WeaponCategory.MELEE) return
         val isSec = s.activeSlot == 1
         val cur = if (isSec) s.secondaryMag else s.magAmmo
         val res = if (isSec) s.secondaryReserve else s.reserveAmmo
-        if (cur >= spec.magSize || res <= 0) return
+        if (cur >= eff.magSize || res <= 0) return
 
         s.isReloading = true
         s.isTacticalReload = cur > 0
-        s.reloadTotalSec = if (cur > 0) spec.tacticalReloadSec else spec.reloadSec
+        s.reloadTotalSec = if (cur > 0) eff.tacticalReloadSec else eff.reloadSec
         s.reloadTimerSec = s.reloadTotalSec
         if (s.isPlayer) soundEngine.play(SoundCue.RELOAD_CLACK)
     }
 
     private fun completeReload(s: SoldierEntity) {
         s.isReloading = false
-        val spec = s.currentWeapon()
+        val eff = s.currentEffectiveWeapon()
         val isSec = s.activeSlot == 1
         val cur = if (isSec) s.secondaryMag else s.magAmmo
         val res = if (isSec) s.secondaryReserve else s.reserveAmmo
-        val chamberBonus = if (cur > 0 && spec.magSize > 2) 1 else 0
-        val needed = (spec.magSize + chamberBonus - cur).coerceAtLeast(0)
+        val chamberBonus = if (cur > 0 && eff.magSize > 2) 1 else 0
+        val needed = (eff.magSize + chamberBonus - cur).coerceAtLeast(0)
         val loaded = min(needed, res)
         if (isSec) {
             s.secondaryMag += loaded
@@ -1462,6 +1787,53 @@ class GameSimulation(
         radioAlertTimer = 3.5f
     }
 
+    fun spotForwardTarget(): Boolean {
+        val p = player
+        val yr = Math.toRadians(p.yawDeg.toDouble()).toFloat()
+        val pr = Math.toRadians(p.pitchDeg.toDouble()).toFloat()
+        val dirX = sin(yr) * cos(pr)
+        val dirY = sin(pr)
+        val dirZ = cos(yr) * cos(pr)
+        tmpVecA.set(p.position.x, p.position.y + p.stance.eyeHeight, p.position.z)
+
+        var bestEnemy: SoldierEntity? = null
+        var bestDist = 96f
+        for (i in soldiers.indices) {
+            val cand = soldiers[i]
+            if (!cand.alive || cand.isDowned || cand.team == p.team || cand.inVehicleId > 0) continue
+            val dx = cand.position.x - tmpVecA.x
+            val dy = (cand.position.y + cand.stance.eyeHeight * 0.7f) - tmpVecA.y
+            val dz = cand.position.z - tmpVecA.z
+            val d = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.5f)
+            if (d > bestDist) continue
+            val dot = (dx * dirX + dy * dirY + dz * dirZ) / d
+            if (dot > 0.90f) {
+                tmpVecB.set(cand.position.x, cand.position.y + cand.stance.eyeHeight * 0.7f, cand.position.z)
+                if (hasClearLineOfSight(tmpVecA, tmpVecB)) {
+                    bestDist = d
+                    bestEnemy = cand
+                }
+            }
+        }
+        soundEngine.play(SoundCue.RADIO_CHIRP, isVoice = true)
+        if (bestEnemy != null) {
+            val newlySpotted = bestEnemy.spottedTimer <= 0f
+            bestEnemy.spottedTimer = 10f
+            if (newlySpotted) {
+                p.score += 25
+                squadPoints += 25
+            }
+            radioAlertEs = "Enemigo avistado (${bestEnemy.combatClass.nameEs})"
+            radioAlertEn = "Enemy spotted (${bestEnemy.combatClass.nameEn})"
+            radioAlertTimer = 3.2f
+            return true
+        }
+        radioAlertEs = "Sector marcado para la escuadra"
+        radioAlertEn = "Sector pinged for squad"
+        radioAlertTimer = 2.6f
+        return false
+    }
+
     fun callReinforcement(type: SquadReinforcement) {
         if (squadPoints < type.cost) return
         squadPoints -= type.cost
@@ -1512,170 +1884,15 @@ class GameSimulation(
         damage: Float, splashRadius: Float, gravity: Float,
         isExplosive: Boolean, weaponId: String
     ) {
-        val slot = projectiles.firstOrNull { !it.active } ?: projectiles[0]
-        slot.active = true
-        slot.ownerId = ownerId
-        slot.team = team
-        slot.position.copyFrom(pos)
-        slot.velocity.copyFrom(vel)
-        slot.damage = damage
-        slot.splashRadius = splashRadius
-        slot.gravityScale = gravity
-        slot.lifeSec = if (isExplosive) 3.2f else 1.8f
-        slot.isExplosive = isExplosive
-        slot.weaponId = weaponId
+        ballisticsSystem.spawnProjectile(this, ownerId, team, pos, vel, damage, splashRadius, gravity, isExplosive, weaponId)
     }
 
     private fun updateProjectiles(dt: Float) {
-        for (proj in projectiles) {
-            if (!proj.active) continue
-            proj.lifeSec -= dt
-            if (proj.lifeSec <= 0f) {
-                if (proj.isExplosive) explodeAt(proj.position, proj.damage, proj.splashRadius, proj.ownerId, proj.weaponId)
-                proj.active = false
-                continue
-            }
-
-            val prevPos = Vec3(proj.position.x, proj.position.y, proj.position.z)
-            proj.velocity.y -= 9.8f * proj.gravityScale * dt
-            val nextX = proj.position.x + proj.velocity.x * dt
-            val nextY = proj.position.y + proj.velocity.y * dt
-            val nextZ = proj.position.z + proj.velocity.z * dt
-            proj.position.set(nextX, nextY, nextZ)
-
-            // Terrain, bridge deck, or water hit (note: check terrain + bridges, skip interior floors when bullet is above ground)
-            val terrainY = map.terrainHeightAt(nextX, nextZ)
-            val bridgeTop = structures
-                .filter { it.style == BuildingArchStyle.BRIDGE_SPAN && !it.damaged }
-                .mapNotNull { InteriorWorldSystem.surfaceHeightAt(it, nextX, nextZ, nextY) }
-                .maxOrNull()
-            val gy = if (bridgeTop != null) max(terrainY, bridgeTop) else terrainY
-            val waterHit = map.waterLevel > -5f && nextY <= map.waterLevel && gy < map.waterLevel
-            if (waterHit || nextY <= gy) {
-                val hitY = if (waterHit) map.waterLevel else gy
-                val hitPos = Vec3(nextX, hitY, nextZ)
-                if (proj.isExplosive) {
-                    explodeAt(hitPos, proj.damage, proj.splashRadius, proj.ownerId, proj.weaponId)
-                } else if (waterHit) {
-                    spawnWaterSplash(hitPos)
-                } else {
-                    spawnDustImpact(hitPos, map.groundR, map.groundG, map.groundB)
-                }
-                proj.active = false
-                continue
-            }
-
-            // Structure hit & dynamic destruction (doorways & windows allow unobstructed bullet flight; slab check prevents wall tunneling)
-            var hitStruct = false
-            for (st in structures) {
-                if (st.damaged) continue
-                if (InteriorWorldSystem.segmentHitsStructure(st, prevPos, proj.position)) {
-                    if (st.destructible) {
-                        st.hp -= proj.damage * (if (proj.isExplosive) 2.2f else 0.45f)
-                        if (st.hp <= 0f) {
-                            st.damaged = true
-                            spawnMultiStageExplosion(st.position + Vec3(0f, 2f, 0f), 1.3f, isSmokeOnly = false)
-                        } else if (st.style.isEnterable()) {
-                            spawnDustImpact(proj.position, 0.58f, 0.42f, 0.34f)
-                        } else {
-                            spawnDustImpact(proj.position, 0.52f, 0.48f, 0.44f)
-                        }
-                    } else {
-                        spawnArmorSparks(proj.position, 3)
-                    }
-                    if (proj.isExplosive) explodeAt(proj.position, proj.damage, proj.splashRadius, proj.ownerId, proj.weaponId)
-                    proj.active = false
-                    hitStruct = true
-                    break
-                }
-            }
-            if (hitStruct) continue
-
-            // Soldier hit check
-            for (s in soldiers) {
-                if (!s.alive || s.isDowned || s.team == proj.team || s.inVehicleId > 0) continue
-                val dx = nextX - s.position.x
-                val dz = nextZ - s.position.z
-                if (dx * dx + dz * dz < 0.42f) {
-                    val topY = s.position.y + s.stance.eyeHeight + 0.25f
-                    if (nextY in (s.position.y - 0.1f)..topY) {
-                        val isHead = nextY > s.position.y + s.stance.eyeHeight - 0.15f
-                        val wSpec = WeaponCatalog.byId(proj.weaponId)
-                        val finalDmg = if (isHead) proj.damage * wSpec.headshotMult else proj.damage
-                        if (proj.isExplosive) {
-                            explodeAt(proj.position, proj.damage, proj.splashRadius, proj.ownerId, wSpec.name)
-                        } else {
-                            applyDamage(s, finalDmg, proj.ownerId, wSpec.name, isHead)
-                        }
-                        proj.active = false
-                        break
-                    }
-                } else if (dx * dx + dz * dz < 4.5f && s.isPlayer) {
-                    s.suppression = (s.suppression + 0.12f).coerceAtMost(1f)
-                }
-            }
-            if (!proj.active) continue
-
-            // Vehicle hit check
-            for (v in vehicles) {
-                if (!v.alive || v.team == proj.team) continue
-                if (v.position.distTo(proj.position) < max(v.spec.width, v.spec.length) * 0.55f) {
-                    val dmgMult = if (proj.isExplosive) 1.0f else 0.18f * (1f - v.spec.armorSide * 0.7f)
-                    spawnArmorSparks(proj.position, 5)
-                    damageVehicle(v, proj.damage * dmgMult, proj.ownerId, proj.weaponId)
-                    proj.active = false
-                    break
-                }
-            }
-        }
+        ballisticsSystem.updateProjectiles(this, soundEngine, dt)
     }
 
     private fun explodeAt(center: Vec3, damage: Float, radius: Float, attackerId: Int, weaponName: String) {
-        if (weaponName == "smoke_grenade") {
-            spawnMultiStageExplosion(center, 1.2f, isSmokeOnly = true)
-            return
-        }
-        soundEngine.play(SoundCue.EXPLOSION, distanceMeters = center.distTo(player.position))
-        spawnMultiStageExplosion(center, (radius / 5.5f).coerceIn(0.8f, 1.9f), isSmokeOnly = false)
-        if (craters.size < 24) craters += CraterState(center, (radius * 0.45f).coerceIn(1.5f, 4.5f))
-
-        // Topple nearby trees
-        treePositions.removeAll { it.distTo(center) < radius * 0.85f }
-
-        // Damage structures & fortifications
-        for (st in structures) {
-            if (st.destructible && !st.damaged && st.position.distTo(center) < radius + 3f) {
-                st.hp -= damage * 1.4f
-                if (st.hp <= 0f) st.damaged = true
-            }
-        }
-        for (fort in fortifications) {
-            if (fort.isBuilt && fort.position.distTo(center) < radius + 2f) {
-                fort.hp -= damage
-                if (fort.hp <= 0f) fort.builtProgress = 0f
-            }
-        }
-
-        // Splash damage to soldiers & vehicles (prevent allied friendly fire; reduced self-damage)
-        val attacker = soldiers.firstOrNull { it.id == attackerId }
-        for (s in soldiers) {
-            if (!s.alive || s.isDowned) continue
-            if (attacker != null && attacker.team == s.team && attacker.id != s.id) continue
-            val d = s.position.distTo(center)
-            if (d < radius) {
-                val factor = 1f - (d / radius)
-                val selfMult = if (s.id == attackerId) 0.4f else 1f
-                applyDamage(s, damage * factor * selfMult, attackerId, weaponName, false)
-            }
-        }
-        for (v in vehicles) {
-            if (!v.alive) continue
-            if (attacker != null && attacker.team == v.team) continue
-            val d = v.position.distTo(center)
-            if (d < radius + 2f) {
-                damageVehicle(v, damage * 0.85f * (1f - d / (radius + 3f)), attackerId, weaponName)
-            }
-        }
+        ballisticsSystem.explodeAt(this, soundEngine, center, damage, radius, attackerId, weaponName)
     }
 
     internal fun hasClearLineOfSight(from: Vec3, to: Vec3): Boolean {
@@ -1685,17 +1902,51 @@ class GameSimulation(
                 return false
             }
         }
+        if (smokeClouds.isNotEmpty()) {
+            val sx = to.x - from.x
+            val sy = to.y - from.y
+            val sz = to.z - from.z
+            val segLenSq = sx * sx + sy * sy + sz * sz
+            if (segLenSq > 0.01f) {
+                for (i in smokeClouds.indices) {
+                    val sc = smokeClouds[i]
+                    if (sc.lifeSec <= 0f) continue
+                    val t = (((sc.position.x - from.x) * sx + (sc.position.y - from.y) * sy + (sc.position.z - from.z) * sz) / segLenSq)
+                        .coerceIn(0f, 1f)
+                    val cx = from.x + sx * t - sc.position.x
+                    val cy = from.y + sy * t - (sc.position.y + 1.2f)
+                    val cz = from.z + sz * t - sc.position.z
+                    if (cx * cx + cy * cy + cz * cz <= sc.radius * sc.radius) {
+                        return false
+                    }
+                }
+            }
+        }
         return true
     }
 
-    private fun damageVehicle(v: VehicleEntity, amount: Float, attackerId: Int, weaponId: String) {
+    internal fun damageVehicle(
+        v: VehicleEntity,
+        amount: Float,
+        attackerId: Int,
+        weaponId: String,
+        armorHit: ArmorHitResult? = null
+    ) {
         val attacker = soldiers.firstOrNull { it.id == attackerId }
         val roleBonus = if (attacker?.combatRole == CombatRole.TANK_BUSTER) 1.25f else 1.0f
         v.hp -= amount * roleBonus
         if (attacker?.isPlayer == true) {
-            hitmarkerTimer = 0.22f
+            hitmarkerTimer = 0.24f
             hitmarkerKill = v.hp <= 0f
+            hitmarkerHeadshot = false
+            hitmarkerArmor = true
             soundEngine.play(SoundCue.HITMARKER)
+        }
+        if (armorHit != null && amount > 12f) {
+            if (Random.nextFloat() < armorHit.engineCritChance * (amount / 65f).coerceIn(0.2f, 1.2f)) v.engineDamaged = true
+            if (Random.nextFloat() < armorHit.trackCritChance * (amount / 55f).coerceIn(0.2f, 1.2f)) v.trackDamaged = true
+            if (Random.nextFloat() < armorHit.turretCritChance * (amount / 60f).coerceIn(0.2f, 1.2f)) v.turretDamaged = true
+            if (v.hp < v.spec.maxHp * 0.55f && Random.nextFloat() < armorHit.fireChance) v.onFire = true
         }
         if (v.hp < v.spec.maxHp * 0.45f) {
             v.engineDamaged = true
@@ -1711,7 +1962,10 @@ class GameSimulation(
     private fun destroyVehicle(v: VehicleEntity, attackerId: Int, weaponName: String = "Explosión") {
         v.alive = false
         v.respawnTimer = 28f
-        spawnExplosionParticles(v.position + Vec3(0f, 1.5f, 0f), 18, 1.0f, 0.45f, 0.10f)
+        tmpVecA.set(v.position.x, v.position.y + 0.9f, v.position.z)
+        spawnMultiStageExplosion(tmpVecA, power = 1.45f, isSmokeOnly = false)
+        if (craters.size >= 24) craters.removeAt(0)
+        craters += CraterState(v.position.copy(), (v.spec.width * 1.15f).coerceIn(2.2f, 4.4f))
         soundEngine.play(SoundCue.EXPLOSION, distanceMeters = v.position.distTo(player.position))
 
         val occupants = v.driverSeatSoldierIds.toList()
@@ -1723,6 +1977,9 @@ class GameSimulation(
             }
         }
         soldiers.firstOrNull { it.id == attackerId }?.let { atk ->
+            if (v.team != atk.team) {
+                atk.vehiclesDestroyed++
+            }
             atk.score += 180
             if (atk.isPlayer) squadPoints += 180
         }
@@ -1730,14 +1987,23 @@ class GameSimulation(
 
     fun applyDamage(victim: SoldierEntity, amount: Float, attackerId: Int, weaponName: String, isHeadshot: Boolean) {
         if (!victim.alive || victim.isDowned) return
+        if (config.isTrainingRange && victim.isPlayer) return
         victim.hp -= amount
         victim.hitFlashTimer = 0.25f
         if (victim.isPlayer) damageFlashTimer = 0.35f
 
         val attacker = soldiers.firstOrNull { it.id == attackerId }
+        if (attacker != null && attacker.team != victim.team && victim.hp > 0f) {
+            if (victim.lastHitAttackerId == -1 || victim.lastHitTimerSec <= 0f || victim.lastHitAttackerId == attacker.id) {
+                victim.lastHitAttackerId = attacker.id
+            }
+            victim.lastHitTimerSec = 10f
+        }
         if (attacker?.isPlayer == true) {
-            hitmarkerTimer = 0.22f
+            hitmarkerTimer = 0.24f
             hitmarkerKill = victim.hp <= 0f
+            hitmarkerHeadshot = isHeadshot
+            hitmarkerArmor = false
             soundEngine.play(if (isHeadshot) SoundCue.HEADSHOT_PING else SoundCue.HITMARKER)
             if (attacker.combatRole == CombatRole.SNIPER || attacker.combatRole == CombatRole.TANK_BUSTER) {
                 victim.spottedTimer = 6f
@@ -1745,7 +2011,7 @@ class GameSimulation(
         }
 
         if (victim.hp <= 0f) {
-            if (!isHeadshot && config.mode != GameMode.TDM && Random.nextFloat() < 0.65f) {
+            if (!isHeadshot && config.mode != GameMode.TDM && !config.isTrainingRange && Random.nextFloat() < 0.65f) {
                 victim.isDowned = true
                 victim.downedTimerSec = 10f
                 victim.hp = 1f
@@ -1762,18 +2028,61 @@ class GameSimulation(
         victim.deathRollDir = if (victim.id % 2 == 0) 1f else -1f
         victim.velocity.set(0f, 0f, 0f)
         victim.deaths++
-        victim.respawnTimerSec = if (victim.isPlayer) 4.5f else 6.0f
+        victim.respawnTimerSec = when {
+            config.isTrainingRange -> 1.5f
+            victim.isPlayer -> 4.5f
+            else -> 6.0f
+        }
         if (victim.inVehicleId > 0) exitVehicle(victim)
 
-        if (victim.team == 0) alliesTickets = (alliesTickets - 1).coerceAtLeast(0)
-        else axisTickets = (axisTickets - 1).coerceAtLeast(0)
+        if (!config.isTrainingRange) {
+            if (victim.team == 0) alliesTickets = (alliesTickets - 1).coerceAtLeast(0)
+            else axisTickets = (axisTickets - 1).coerceAtLeast(0)
+        }
 
+        if (victim.isPlayer) {
+            playerKillstreak = 0
+            multiKillCount = 0
+            multiKillTimerSec = 0f
+        }
         val attacker = soldiers.firstOrNull { it.id == attackerId }
         if (attacker != null && attacker.team != victim.team) {
             attacker.kills++
             attacker.score += if (isHeadshot) 130 else 100
             if (attacker.isPlayer || attacker.squadId == 1) squadPoints += 90
+            if (attacker.isPlayer) {
+                playerKillstreak++
+                if (playerKillstreak > bestPlayerKillstreak) bestPlayerKillstreak = playerKillstreak
+                multiKillCount++
+                multiKillTimerSec = 3.0f
+                if (multiKillCount == 2) {
+                    attacker.score += 35
+                    radioAlertEs = "¡Baja doble! (+35)"
+                    radioAlertEn = "Double Kill! (+35)"
+                    radioAlertTimer = 2.6f
+                } else if (multiKillCount >= 3) {
+                    attacker.score += 55
+                    radioAlertEs = "¡Multibaja x$multiKillCount! (+55)"
+                    radioAlertEn = "Multi-Kill x$multiKillCount! (+55)"
+                    radioAlertTimer = 2.8f
+                } else if (playerKillstreak == 3 || playerKillstreak == 5 || playerKillstreak >= 8) {
+                    attacker.score += 50
+                    radioAlertEs = "¡Racha de $playerKillstreak bajas! (+50)"
+                    radioAlertEn = "$playerKillstreak-Kill Streak! (+50)"
+                    radioAlertTimer = 3.0f
+                }
+            }
         }
+        if (victim.lastHitAttackerId != -1 && victim.lastHitAttackerId != attackerId && victim.lastHitTimerSec > 0f) {
+            val assistSoldier = soldiers.firstOrNull { it.id == victim.lastHitAttackerId }
+            if (assistSoldier != null && assistSoldier.team != victim.team) {
+                assistSoldier.assists++
+                assistSoldier.score += 40
+                if (assistSoldier.isPlayer || assistSoldier.squadId == 1) squadPoints += 40
+            }
+        }
+        victim.lastHitAttackerId = -1
+        victim.lastHitTimerSec = 0f
         killFeed.add(
             0,
             KillFeedEntry(
@@ -1803,10 +2112,13 @@ class GameSimulation(
         s.stance = SoldierStance.STANDING
         s.activeSlot = 0
         val primary = WeaponCatalog.byId(s.primaryWeaponId)
-        s.magAmmo = primary.magSize
-        s.reserveAmmo = primary.magSize * primary.reserveMags
+        val effPrimary = WeaponCatalog.computeEffectiveStats(primary, s.primarySpecIds)
+        s.magAmmo = effPrimary.magSize
+        s.reserveAmmo = effPrimary.magSize * primary.reserveMags
         s.grenades = 2
         s.gadgetCharges = 2
+        s.aiTargetEnemyId = -1
+        s.aiTargetVehicleId = -1
 
         val baseSpawn = if (s.team == 0) {
             // Squad spawn near alive teammate or captured flag if valid
@@ -1836,15 +2148,94 @@ class GameSimulation(
                     if (d.isMed && s.hp < s.maxHp) s.hp = (s.hp + 25f * dt).coerceAtMost(s.maxHp)
                     if (d.isAmmo) {
                         val w = WeaponCatalog.byId(s.primaryWeaponId)
-                        if (s.reserveAmmo < w.magSize * 4) s.reserveAmmo += (w.magSize / 2).coerceAtLeast(5)
+                        val effW = WeaponCatalog.computeEffectiveStats(w, s.primarySpecIds)
+                        if (s.reserveAmmo < effW.magSize * 4) s.reserveAmmo += (effW.magSize / 2).coerceAtLeast(5)
                     }
                 }
             }
         }
     }
 
+    private fun updateFortifications(dt: Float) {
+        fortResupplyTimer += dt
+        val ammoPulse = fortResupplyTimer >= 1.0f
+        if (ammoPulse) fortResupplyTimer = 0f
+
+        for (i in fortifications.indices) {
+            val fort = fortifications[i]
+            if (!fort.isBuilt) continue
+            when (fort.kind) {
+                FortificationKind.MED_STATION -> {
+                    for (j in soldiers.indices) {
+                        val s = soldiers[j]
+                        if (!s.alive || s.isDowned || s.inVehicleId > 0) continue
+                        if (fort.ownerTeam != -1 && s.team != fort.ownerTeam) continue
+                        if (s.hp < s.maxHp && s.position.horizontalDistTo(fort.position) < 4.5f) {
+                            s.hp = (s.hp + 22f * dt).coerceAtMost(s.maxHp)
+                        }
+                    }
+                }
+                FortificationKind.AMMO_STATION -> {
+                    if (!ammoPulse) continue
+                    for (j in soldiers.indices) {
+                        val s = soldiers[j]
+                        if (!s.alive || s.isDowned || s.inVehicleId > 0) continue
+                        if (fort.ownerTeam != -1 && s.team != fort.ownerTeam) continue
+                        if (s.position.horizontalDistTo(fort.position) < 4.5f) {
+                            val effW = s.currentEffectiveWeapon()
+                            val cap = effW.magSize * 4
+                            if (s.reserveAmmo < cap) {
+                                s.reserveAmmo = (s.reserveAmmo + (effW.magSize / 2).coerceAtLeast(5)).coerceAtMost(cap)
+                            }
+                            if (s.gadgetCharges < 2) s.gadgetCharges++
+                            if (s.grenades < 2) s.grenades++
+                        }
+                    }
+                }
+                FortificationKind.BARBED_WIRE -> {
+                    for (j in soldiers.indices) {
+                        val s = soldiers[j]
+                        if (!s.alive || s.isDowned || s.inVehicleId > 0) continue
+                        if (fort.ownerTeam != -1 && s.team == fort.ownerTeam) continue
+                        if (s.position.horizontalDistTo(fort.position) < 2.6f) {
+                            s.velocity.x *= 0.65f
+                            s.velocity.z *= 0.65f
+                            if (s.velocity.length() > 1.8f) {
+                                s.hp = (s.hp - 4f * dt).coerceAtLeast(10f)
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun updateSmokeClouds(dt: Float) {
+        val it = smokeClouds.iterator()
+        while (it.hasNext()) {
+            val sc = it.next()
+            sc.lifeSec -= dt
+            if (sc.lifeSec <= 0f) {
+                it.remove()
+                continue
+            }
+            sc.puffTimer -= dt
+            if (sc.puffTimer <= 0f) {
+                sc.puffTimer = 0.45f
+                tmpVecA.set(
+                    sc.position.x + (Random.nextFloat() - 0.5f) * sc.radius * 0.7f,
+                    sc.position.y + 0.4f,
+                    sc.position.z + (Random.nextFloat() - 0.5f) * sc.radius * 0.7f
+                )
+                tmpVecB.set((Random.nextFloat() - 0.5f) * 0.6f, 0.8f + Random.nextFloat() * 0.7f, (Random.nextFloat() - 0.5f) * 0.6f)
+                spawnParticle(ParticleKind.SMOKE_PLUME, tmpVecA, tmpVecB, 0.74f, 0.76f, 0.79f, 1.3f, 3.0f, 15f, -0.10f, 1.4f)
+            }
+        }
+    }
+
     private fun updateObjectivesAndTickets(dt: Float) {
-        if (config.mode == GameMode.TDM || config.mode == GameMode.FINAL_STAND || config.mode == GameMode.SURVIVAL) return
+        if (config.mode == GameMode.TDM || config.mode == GameMode.FINAL_STAND || config.mode == GameMode.SURVIVAL || config.isTrainingRange) return
 
         var alliesFlags = 0
         var axisFlags = 0
@@ -1861,7 +2252,8 @@ class GameSimulation(
             val diff = alliesNear - axisNear
             if (diff != 0) {
                 val prevOwner = obj.ownerTeam
-                obj.captureProgress = (obj.captureProgress + diff * 0.14f * dt).coerceIn(-1f, 1f)
+                val capSpeed = if (config.mode == GameMode.FRONTLINES || config.mode == GameMode.OPERATIONS) 0.18f else 0.14f
+                obj.captureProgress = (obj.captureProgress + diff * capSpeed * dt).coerceIn(-1f, 1f)
                 if (obj.captureProgress >= 1f && obj.ownerTeam != 0) {
                     obj.ownerTeam = 0
                     for (s in soldiers) {
@@ -1881,6 +2273,40 @@ class GameSimulation(
                 }
             }
             if (obj.ownerTeam == 0) alliesFlags++ else if (obj.ownerTeam == 1) axisFlags++
+        }
+
+        // Frontlines dynamic tug-of-war sector advancement
+        if (config.mode == GameMode.FRONTLINES && objectives.isNotEmpty()) {
+            val cur = objectives.getOrNull(activeFrontlineIdx)
+            if (cur != null) {
+                if (cur.ownerTeam == 0) {
+                    if (activeFrontlineIdx < objectives.lastIndex) {
+                        cur.activeInSector = false
+                        activeFrontlineIdx++
+                        val next = objectives[activeFrontlineIdx]
+                        next.activeInSector = true
+                        next.ownerTeam = -1
+                        next.captureProgress = 0f
+                        alliesTickets += 20
+                        radioAlertEs = "¡Línea de frente avanzada hacia ${next.code}!"
+                        radioAlertEn = "Frontline pushed forward to ${next.code}!"
+                        radioAlertTimer = 4f
+                    }
+                } else if (cur.ownerTeam == 1) {
+                    if (activeFrontlineIdx > 0) {
+                        cur.activeInSector = false
+                        activeFrontlineIdx--
+                        val prev = objectives[activeFrontlineIdx]
+                        prev.activeInSector = true
+                        prev.ownerTeam = -1
+                        prev.captureProgress = 0f
+                        axisTickets += 20
+                        radioAlertEs = "¡Retrocediendo para defender ${prev.code}!"
+                        radioAlertEn = "Falling back to defend ${prev.code}!"
+                        radioAlertTimer = 4f
+                    }
+                }
+            }
         }
 
         // Ticket bleed
@@ -1908,12 +2334,33 @@ class GameSimulation(
     }
 
     private fun checkVictoryConditions() {
+        if (config.isTrainingRange) {
+            if (remainingTimeSec <= 0f) {
+                matchEnded = true; winnerTeam = 0
+            }
+            return
+        }
+        if (config.mode == GameMode.FINAL_STAND || config.mode == GameMode.SURVIVAL) {
+            val alliesLeft = soldiers.any { it.team == 0 && (it.alive || it.isDowned) }
+            val axisLeft = soldiers.any { it.team == 1 && (it.alive || it.isDowned) }
+            if (!alliesLeft) {
+                matchEnded = true; winnerTeam = 1
+                return
+            } else if (!axisLeft) {
+                matchEnded = true; winnerTeam = 0
+                return
+            }
+        }
         if (alliesTickets <= 0) {
             matchEnded = true; winnerTeam = 1
         } else if (axisTickets <= 0) {
             matchEnded = true; winnerTeam = 0
-        } else if (config.mode == GameMode.BREAKTHROUGH && objectives.all { it.ownerTeam == 0 }) {
+        } else if ((config.mode == GameMode.BREAKTHROUGH || config.mode == GameMode.FRONTLINES) &&
+            objectives.isNotEmpty() && objectives.all { it.ownerTeam == 0 }
+        ) {
             matchEnded = true; winnerTeam = 0
+        } else if (config.mode == GameMode.FRONTLINES && objectives.isNotEmpty() && objectives.all { it.ownerTeam == 1 }) {
+            matchEnded = true; winnerTeam = 1
         } else if (remainingTimeSec <= 0f) {
             matchEnded = true
             winnerTeam = if (alliesTickets >= axisTickets) 0 else 1
@@ -1956,7 +2403,7 @@ class GameSimulation(
         spawnParticle(ParticleKind.MUZZLE_FLASH, pos, Vec3(), 1.0f, 0.84f, 0.42f, scale, scale * 0.4f, 0f, 0f, 0.08f)
     }
 
-    private fun spawnArmorSparks(pos: Vec3, count: Int) {
+    internal fun spawnArmorSparks(pos: Vec3, count: Int) {
         repeat(count) {
             spawnParticle(
                 ParticleKind.SPARK,
@@ -1967,7 +2414,7 @@ class GameSimulation(
         }
     }
 
-    private fun spawnDustImpact(pos: Vec3, r: Float, g: Float, b: Float) {
+    internal fun spawnDustImpact(pos: Vec3, r: Float, g: Float, b: Float) {
         repeat(3) {
             spawnParticle(
                 ParticleKind.DUST_PUFF,
@@ -1978,7 +2425,7 @@ class GameSimulation(
         }
     }
 
-    private fun spawnWaterSplash(pos: Vec3) {
+    internal fun spawnWaterSplash(pos: Vec3) {
         spawnParticle(ParticleKind.SHOCKWAVE_RING, pos + Vec3(0f, 0.08f, 0f), Vec3(), 0.78f, 0.90f, 0.96f, 0.4f, 1.8f, 0f, 0f, 0.42f)
         repeat(4) {
             spawnParticle(
@@ -2093,6 +2540,9 @@ class GameSimulation(
         val v = if (p.inVehicleId > 0) vehicles.firstOrNull { it.id == p.inVehicleId } else null
         val (promptEs, promptEn) = getContextPrompt()
         val wSpec = p.currentWeapon()
+        val activeObj = objectives.firstOrNull {
+            it.activeInSector && p.position.horizontalDistTo(it.position) <= it.radius
+        }
         return HudSnapshot(
             playerHp = p.hp,
             playerMaxHp = p.maxHp,
@@ -2135,12 +2585,49 @@ class GameSimulation(
             matchEnded = matchEnded,
             winnerTeam = winnerTeam,
             ringRadius = fireRingRadius,
-            squadMembers = soldiers.filter { it.team == 0 && it.squadId == 1 },
-            allSoldiersForMinimap = soldiers.filter { it.alive },
+            squadMembers = soldiers.filter { it.team == 0 && it.squadId == 1 }
+                .map { HudSquadMember(id = it.id, name = it.name, alive = it.alive, isDowned = it.isDowned) },
+            allSoldiersForMinimap = soldiers.filter { it.alive }
+                .map { HudMinimapBlip(team = it.team, x = it.position.x, z = it.position.z, spottedTimer = it.spottedTimer) },
             playerPos = p.position.copy(),
             mapHalfSize = map.mapHalfSize,
             radioAlertEs = radioAlertEs,
-            radioAlertEn = radioAlertEn
+            radioAlertEn = radioAlertEn,
+            hitmarkerHeadshot = hitmarkerHeadshot,
+            hitmarkerArmor = hitmarkerArmor,
+            gadgetCharges = p.gadgetCharges,
+            activeSlot = p.activeSlot,
+            activeObjectiveCode = activeObj?.code,
+            activeObjectiveProgress = activeObj?.captureProgress ?: 0f,
+            activeObjectiveOwner = activeObj?.ownerTeam ?: -1,
+            vehicleEngineDamaged = v?.engineDamaged ?: false,
+            vehicleTrackDamaged = v?.trackDamaged ?: false,
+            vehicleTurretDamaged = v?.turretDamaged ?: false,
+            vehicleOnFire = v?.onFire ?: false,
+            playerVehiclesDestroyed = p.vehiclesDestroyed,
+            mode = config.mode,
+                    scoreboard = soldiers
+                .sortedByDescending { it.score }
+                .take(12)
+                .map { s ->
+                    HudScoreboardRow(
+                        name = s.name,
+                        team = s.team,
+                        isPlayer = s.isPlayer,
+                        kills = s.kills,
+                        deaths = s.deaths,
+                        assists = s.assists,
+                        captures = s.captures,
+                        score = s.score,
+                        alive = s.alive
+                    )
+                },
+            isBipodMounted = p.isBipodMounted,
+            leanAmount = p.leanAmount,
+            vehicleSpeedKmh = if (v != null) (v.velocity.length() * 3.6f).toInt() else 0,
+            vehicleAltitudeM = if (v != null) (v.position.y - map.terrainHeightAt(v.position.x, v.position.z)).coerceAtLeast(0f).toInt() else 0,
+            playerKillstreak = playerKillstreak,
+            bestKillstreak = bestPlayerKillstreak
         )
     }
 }

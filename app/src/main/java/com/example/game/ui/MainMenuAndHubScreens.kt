@@ -79,6 +79,7 @@ import com.example.game.core.Faction
 import com.example.game.core.GameMode
 import com.example.game.core.L10n
 import com.example.game.core.MatchConfig
+import com.example.game.core.ProgressionCatalog
 import com.example.game.network.NetworkMatchDirectory
 import com.example.game.render.RenderDiagnostics
 import com.example.game.save.PlayerProfileEntity
@@ -297,6 +298,12 @@ private fun RightSummaryColumn(
                     color = TextSecondary
                 )
                 profile?.let { p ->
+                    val kd = if (p.deaths > 0) String.format("%.2f", p.kills.toFloat() / p.deaths.toFloat()) else "${p.kills}.00"
+                    Text(
+                        "${ProgressionCatalog.rankTitle(p.rank, lang)} · K/D $kd",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrassAmber
+                    )
                     Text(
                         "${L10n.t(lang, "Bajas", "Kills")}: ${p.kills} · ${L10n.t(lang, "Capturas", "Captures")}: ${p.objectivesCaptured} · ${L10n.t(lang, "Victorias", "Wins")}: ${p.matchesWon}/${p.matchesPlayed}",
                         style = MaterialTheme.typography.labelSmall,
@@ -321,11 +328,15 @@ private fun ProfileChip(profile: PlayerProfileEntity, lang: AppLanguage, onClick
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Column {
-            Text("${profile.callsign} · R${profile.rank}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(
+                "${profile.callsign} · R${profile.rank} ${ProgressionCatalog.rankTitle(profile.rank, lang)}",
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary
+            )
             val xpInLevel = (profile.totalXp % 500L) / 500f
             LinearProgressIndicator(
                 progress = { xpInLevel },
-                modifier = Modifier.width(86.dp).height(4.dp),
+                modifier = Modifier.width(110.dp).height(4.dp),
                 color = BrassAmber,
                 trackColor = IronSurfaceVariant
             )
@@ -396,6 +407,32 @@ fun PlaySetupScreen(
                         Text(map.weather.label(lang), style = MaterialTheme.typography.labelSmall, color = AlliedCyan)
                         Text(map.subtitle(lang), style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 2)
                     }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = IronSurfaceElevated),
+            modifier = Modifier.fillMaxWidth().border(1.dp, BorderSteel, RoundedCornerShape(6.dp))
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "${selectedMap.title(lang)} · ${selectedMap.attackerFaction.title(lang)} vs ${selectedMap.defenderFaction.title(lang)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = BrassAmber
+                )
+                Text(L10n.t(lang, selectedMap.historySummaryEs, selectedMap.historySummaryEn), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Text(
+                    "${L10n.t(lang, "Consejo táctico", "Tactical tip")}: ${L10n.t(lang, selectedMap.combatTipEs, selectedMap.combatTipEn)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AlliedCyan
+                )
+                if (activeSoldier != null && activeSoldier.combatClassId == selectedClass.id) {
+                    Text(
+                        "${L10n.t(lang, "Equipamiento activo", "Active loadout")}: ${activeSoldier.primaryWeaponId.uppercase()} · ${activeSoldier.secondaryWeaponId.uppercase()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SquadEmerald
+                    )
                 }
             }
         }
@@ -493,6 +530,7 @@ fun PlaySetupScreen(
 
         Button(
             onClick = {
+                val useSoldierWeapons = activeSoldier != null && activeSoldier.combatClassId == selectedClass.id
                 onStartMatch(
                     MatchConfig(
                         mapId = selectedMap.id,
@@ -504,8 +542,8 @@ fun PlaySetupScreen(
                         playerFaction = selectedFaction,
                         playerClass = selectedClass,
                         playerRole = CombatRole.entries.first { it.parentClass == selectedClass },
-                        playerPrimaryId = selectedClass.defaultPrimaryId,
-                        playerSecondaryId = selectedClass.defaultSecondaryId
+                        playerPrimaryId = if (useSoldierWeapons) activeSoldier!!.primaryWeaponId else selectedClass.defaultPrimaryId,
+                        playerSecondaryId = if (useSoldierWeapons) activeSoldier!!.secondaryWeaponId else selectedClass.defaultSecondaryId
                     )
                 )
             },
@@ -543,15 +581,40 @@ fun CampaignScreen(
             contentScale = ContentScale.Crop
         )
 
+        val totalMissions = CampaignCatalog.warStories.sumOf { it.missions.size }.coerceAtLeast(1)
+        val doneMissions = CampaignCatalog.warStories.sumOf { story -> story.missions.count { it.id in completedMissions } }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = IronSurfaceElevated),
+            modifier = Modifier.fillMaxWidth().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(L10n.t(lang, "PROGRESO GLOBAL DE CAMPAÑA", "OVERALL CAMPAIGN PROGRESS"), style = MaterialTheme.typography.labelLarge, color = BrassAmber)
+                    Text("$doneMissions / $totalMissions", style = MaterialTheme.typography.labelLarge, color = SquadEmerald)
+                }
+                LinearProgressIndicator(
+                    progress = { doneMissions.toFloat() / totalMissions.toFloat() },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                    color = SquadEmerald,
+                    trackColor = IronSurfaceVariant
+                )
+            }
+        }
+
         CampaignCatalog.warStories.forEach { story ->
+            val storyDone = story.missions.count { it.id in completedMissions }
             Card(
                 colors = CardDefaults.cardColors(containerColor = IronSurface),
                 modifier = Modifier.fillMaxWidth().border(1.dp, BorderSteel, RoundedCornerShape(8.dp))
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(story.title(lang), style = MaterialTheme.typography.titleLarge, color = BrassAmber)
-                        Text("${story.protagonistName} · ${story.faction.title(lang)}", style = MaterialTheme.typography.labelMedium, color = AlliedCyan)
+                        Text(
+                            "${story.protagonistName} · ${story.faction.title(lang)} ($storyDone/${story.missions.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (storyDone == story.missions.size) SquadEmerald else AlliedCyan
+                        )
                     }
                     Text(story.synopsis(lang), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     story.missions.forEach { m ->
